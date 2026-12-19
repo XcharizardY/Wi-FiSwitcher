@@ -1,0 +1,88 @@
+import json
+from dataclasses import fields
+
+import pytest
+
+from wifipicker.config import CONFIG_LIMITS, Config, load_config
+from wifipicker.settings import ALL_SETTINGS, display_value
+
+
+def _write(tmp_path, data):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def test_missing_or_broken_config_falls_back_to_defaults(tmp_path):
+    assert load_config(tmp_path / "missing.json") == Config()
+    broken = tmp_path / "broken.json"
+    broken.write_text("{not json", encoding="utf-8")
+    assert load_config(broken) == Config()
+
+
+def test_numeric_values_are_clamped(tmp_path):
+    cfg = load_config(_write(tmp_path, {
+        "probe_interval_s": 0,
+        "history_half_life_s": 0,
+        "undo_window_s": 1,
+        "cooldown_s": -5,
+        "switch_margin": 99,
+        "idle_after_s": 10 ** 9,
+    }))
+    assert cfg.probe_interval_s == 15
+    assert cfg.history_half_life_s == 3600
+    assert cfg.undo_window_s == 10
+    assert cfg.cooldown_s == 60
+    assert cfg.switch_margin == 2.0
+    assert cfg.idle_after_s == 7200
+
+
+def test_non_finite_and_wrong_types_fall_back(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text(
+        '{"probe_interval_s": Infinity, "history_half_life_s": NaN, "bad_quality": "high", '
+        '"cooldown_s": true, "paused": 1, "allow_list": [1, 2], "deny_list": ["Bad"]}',
+        encoding="utf-8",
+    )
+    cfg = load_config(path)
+    assert cfg.probe_interval_s == Config().probe_interval_s
+    assert cfg.history_half_life_s == Config().history_half_life_s
+    assert cfg.bad_quality == Config().bad_quality
+    assert cfg.cooldown_s == Config().cooldown_s
+    assert cfg.paused is False
+    assert cfg.allow_list == []
+    assert cfg.deny_list == ["Bad"]
+
+
+def test_manual_grace_is_clamped(tmp_path):
+    assert load_config(_write(tmp_path, {"manual_grace_s": -10})).manual_grace_s == 0
+    assert load_config(_write(tmp_path, {"manual_grace_s": 10 ** 9})).manual_grace_s == 21600
+    assert load_config(_write(tmp_path, {"manual_grace_s": 900})).manual_grace_s == 900
+
+
+def test_battery_and_metered_settings_are_validated(tmp_path):
+    assert load_config(_write(tmp_path, {"battery_pause_pct": -5})).battery_pause_pct == 0
+    assert load_config(_write(tmp_path, {"battery_pause_pct": 150})).battery_pause_pct == 100
+    assert load_config(_write(tmp_path, {"battery_pause_pct": 35})).battery_pause_pct == 35
+    assert load_config(_write(tmp_path, {"battery_pause_pct": "high"})).battery_pause_pct == 20
+    assert load_config(_write(tmp_path, {"avoid_metered_data": False})).avoid_metered_data is False
+    assert load_config(_write(tmp_path, {"avoid_metered_data": 1})).avoid_metered_data is True
+    assert Config().avoid_metered_data is True and Config().battery_pause_pct == 20
+
+
+def test_every_numeric_config_field_has_limits():
+    numeric = {
+        f.name for f in fields(Config)
+        if isinstance(getattr(Config(), f.name), (int, float))
+        and not isinstance(getattr(Config(), f.name), bool)
+    }
+    assert numeric == set(CONFIG_LIMITS)
+
+
+def test_settings_ranges_match_config_limits():
+    for s in ALL_SETTINGS:
+        assert s.field in CONFIG_LIMITS, s.field
+        low, high = CONFIG_LIMITS[s.field]
+        assert s.minimum / s.scale == pytest.approx(low), s.field
+        assert s.maximum / s.scale == pytest.approx(high), s.field
+        assert s.minimum <= display_value(Config(), s) <= s.maximum, s.field

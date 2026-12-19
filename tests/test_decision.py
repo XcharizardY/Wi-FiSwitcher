@@ -1,0 +1,231 @@
+from wifipicker.config import Config
+from wifipicker.decision import (Candidate, DecisionEngine, evil_twin_warnings, ineligible_reason,
+                                 switch_and_verify)
+from wifipicker.history import History
+from wifipicker.probe import ProbeResult
+from wifipicker.wlan import Bss, CurrentConnection, Profile, VisibleNetwork
+
+
+class Clock:
+    def __init__(self, t=1_000_000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def prof(name, auth="WPA2-Personal"):
+    return Profile(name, name, (auth,))
+
+
+def net(ssid, auth="WPA2-Personal", signal=80):
+    return VisibleNetwork(ssid, auth, "CCMP", [Bss("00:00:00:00:00:01", signal)])
+
+
+def cand(name, score):
+    return Candidate(prof(name), net(name), score)
+
+
+def engine(**kw):
+    clock = Clock()
+    return DecisionEngine(Config(**kw), clock), clock
+
+
+def make_bad(e, n=3):
+    for _ in range(n):
+        e.record_quality(10)
+
+
+def test_needs_bad_streak():
+    e, _ = engine()
+    make_bad(e, 2)
+    assert not e.evaluate("Home", 20, [cand("Office", 90)]).switch
+    e.record_quality(80)
+    make_bad(e, 2)
+    assert e.bad_streak == 2
+
+
+def test_switches_when_clearly_better():
+    e, _ = engine()
+    make_bad(e)
+    d = e.evaluate("Home", 40, [cand("Office", 70), cand("Cafe", 55)])
+    assert d.switch and d.target.profile.name == "Office"
+
+
+def test_ties_and_small_wins_do_not_switch():
+    e, _ = engine()
+    make_bad(e)
+    assert not e.evaluate("Home", 60, [cand("Office", 60)]).switch
+    assert not e.evaluate("Home", 60, [cand("Office", 75)]).switch  # 25% < 30%
+    assert e.evaluate("Home", 60, [cand("Office", 78)]).switch
+
+
+def test_cooldown_prevents_flapping():
+    e, clock = engine(cooldown_s=900)
+    make_bad(e)
+    e.note_switch()
+    make_bad(e)
+    assert not e.evaluate("Home", 10, [cand("Office", 90)]).switch
+    clock.t += 901
+    assert e.evaluate("Home", 10, [cand("Office", 90)]).switch
+
+
+def test_failed_and_untested_candidates_ignored():
+    e, _ = engine()
+    make_bad(e)
+    assert not e.evaluate("Home", 0, [cand("Office", 0), cand("New", None)]).switch
+    assert not e.evaluate("Home", 0, [cand("Office", 45)]).switch  # below min_good_score
+
+
+def test_eligibility_rules():
+    cfg = Config(deny_list=["Bad"])
+    assert ineligible_reason(prof("Bad"), [net("Bad")], cfg) == "on deny list"
+    assert ineligible_reason(prof("Open", "Open"), [net("Open", "Open")], cfg)
+    assert ineligible_reason(prof("Home"), [net("Home", "Open")], cfg)  # evil twin
+    assert ineligible_reason(prof("Home"), [net("Home", signal=10)], cfg) == "weak signal"
+    assert ineligible_reason(prof("Home"), [], cfg) == "not visible"
+    assert ineligible_reason(prof("Home"), [net("Home", "WPA3-Personal")], cfg) is None
+    assert ineligible_reason(prof("Home"), [net("Home")], Config(allow_list=["Office"])) == "not on allow list"
+
+
+def test_evil_twin_warning():
+    warnings = evil_twin_warnings([prof("Home")], [net("Home"), net("Home", "Open")])
+    assert len(warnings) == 1 and "fake copy" in warnings[0]
+
+
+class FakeWlan:
+    def __init__(self, current="Home", fail=()):
+        self.on, self.fail, self.calls = current, set(fail), []
+
+    def connect(self, profile, interface, timeout=20.0):
+        self.calls.append(profile)
+        if profile in self.fail:
+            return False
+        self.on = profile
+        return True
+
+    def current(self, interface=None):
+        return CurrentConnection("Wi-Fi", "connected", self.on, "aa", "WPA2-Personal", 80, self.on)
+
+
+def test_forced_bad_switch_rolls_back():
+    e, _ = engine()
+    wlan, history = FakeWlan(), History(":memory:")
+    bad = lambda speed_test=False: ProbeResult(0, True, 290, 50, 0.4, 1, False)  # noqa: E731
+    out = switch_and_verify(wlan, "Wi-Fi", "Home", "Office", 50, bad, history, e)
+    assert out.rolled_back and not out.switched and wlan.calls == ["Office", "Home"] and wlan.on == "Home"
+    assert len(history.recent("Office")) == 1
+
+
+def test_connect_failure_rolls_back_and_records_failure():
+    e, _ = engine()
+    wlan, history = FakeWlan(fail={"Office"}), History(":memory:")
+    out = switch_and_verify(wlan, "Wi-Fi", "Home", "Office", 50, None, history, e)
+    assert out.rolled_back and wlan.on == "Home"
+    assert not history.recent("Office")[0].ok
+
+
+def test_good_switch_stays():
+    e, _ = engine()
+    wlan = FakeWlan()
+    good = lambda speed_test=False: ProbeResult(0, True, 20, 1, 0, 100, False)  # noqa: E731
+    out = switch_and_verify(wlan, "Wi-Fi", "Home", "Office", 30, good, History(":memory:"), e)
+    assert out.switched and wlan.on == "Office"
+
+
+def test_required_score_is_capped():
+    e, _ = engine()
+    assert e.required_score(90) == 100
+    make_bad(e)
+    assert not e.evaluate("Home", 90, [cand("Office", 99.5)]).switch
+    assert e.evaluate("Home", 90, [cand("Office", 100)]).switch
+
+
+def test_failed_candidate_is_skipped_during_backoff():
+    e, clock = engine(cooldown_s=900)
+    make_bad(e)
+    e.note_failed("Office")
+    d = e.evaluate("Home", 10, [cand("Office", 90), cand("Cafe", 70)])
+    assert d.switch and d.target.profile.name == "Cafe"
+    d = e.evaluate("Home", 10, [cand("Office", 90)])
+    assert not d.switch and "recently failed" in d.reason
+    clock.t += 901
+    d = e.evaluate("Home", 10, [cand("Office", 90)])
+    assert d.switch and d.target.profile.name == "Office"
+
+
+def test_rollback_does_not_start_cooldown_and_benches_target():
+    e, _ = engine(cooldown_s=900)
+    make_bad(e)
+    wlan, history = FakeWlan(), History(":memory:")
+    bad = lambda speed_test=False: ProbeResult(0, True, 290, 50, 0.4, 1, False)  # noqa: E731
+    out = switch_and_verify(wlan, "Wi-Fi", "Home", "Office", 50, bad, history, e)
+    assert out.rolled_back and not out.switched and "back on Home" in out.reason
+    assert e.last_switch is None and e.bad_streak == 3
+    d = e.evaluate("Home", 10, [cand("Office", 90), cand("Cafe", 70)])
+    assert d.switch and d.target.profile.name == "Cafe"
+
+
+def test_failed_rollback_is_reported():
+    e, _ = engine()
+    make_bad(e)
+    wlan, history = FakeWlan(fail={"Office", "Home"}), History(":memory:")
+    out = switch_and_verify(wlan, "Wi-Fi", "Home", "Office", 50, None, history, e)
+    assert out.rolled_back and "could not return to Home" in out.reason
+    assert e.last_switch is None and e.bad_streak == 3
+
+
+def test_emergency_ignores_streak_cooldown_and_min_score():
+    e, clock = engine(cooldown_s=900, min_good_score=80)
+    # no bad streak yet, and well below min_good_score, but any working network beats a dead one
+    d = e.evaluate("Home", 0, [cand("Office", 20), cand("Cafe", 10)], emergency=True)
+    assert d.switch and d.target.profile.name == "Office"
+    # during cooldown
+    e.note_switch()
+    assert not e.evaluate("Home", 0, [cand("Office", 90)]).switch
+    d = e.evaluate("Home", 0, [cand("Office", 90)], emergency=True)
+    assert d.switch and d.target.profile.name == "Office"
+    clock.t += 1
+    make_bad(e, 1)
+    d = e.evaluate("Home", 10, [cand("Office", 1)], emergency=True)
+    assert d.switch and d.target.profile.name == "Office"
+
+
+def test_emergency_ignores_unusable_and_benched_candidates():
+    e, clock = engine(cooldown_s=900, min_good_score=80)
+    assert not e.evaluate("Home", 0, [cand("Office", 0), cand("New", None)], emergency=True).switch
+    assert not e.evaluate("Home", 0, [cand("Office", 0)], emergency=True).switch
+    e.note_failed("Office")
+    d = e.evaluate("Home", 0, [cand("Office", 90), cand("Cafe", 10)], emergency=True)
+    assert d.switch and d.target.profile.name == "Cafe"
+    d = e.evaluate("Home", 0, [cand("Office", 90)], emergency=True)
+    assert not d.switch and "recently failed" in d.reason
+    clock.t += 901
+    d = e.evaluate("Home", 0, [cand("Office", 90)], emergency=True)
+    assert d.switch and d.target.profile.name == "Office"
+
+
+def test_switch_and_verify_rolls_back_failed_target_even_when_old_score_zero():
+    e, _ = engine(cooldown_s=900)
+    wlan, history = FakeWlan(), History(":memory:")
+    failed = lambda speed_test=False: ProbeResult.failed("no endpoint reachable")  # noqa: E731
+    out = switch_and_verify(wlan, "Wi-Fi", "Home", "Office", 0, failed, history, e)
+    assert out.rolled_back and not out.switched
+    assert wlan.calls == ["Office", "Home"] and wlan.on == "Home"
+    assert "Office failed its test" in out.reason and "back on Home" in out.reason
+    assert not history.last("Office").ok and e.last_switch is None
+    d = e.evaluate("Home", 0, [cand("Office", 90), cand("Cafe", 70)], emergency=True)
+    assert d.switch and d.target.profile.name == "Cafe"
+
+
+def test_switch_and_verify_uses_injected_connect():
+    e, _ = engine()
+    wlan, history, calls = FakeWlan(), History(":memory:"), []
+
+    def connect(profile, interface):
+        calls.append(profile)
+        return wlan.connect(profile, interface)
+
+    good = lambda speed_test=False: ProbeResult(0, True, 20, 1, 0, 100, False)  # noqa: E731
+    out = switch_and_verify(wlan, "Wi-Fi", "Home", "Office", 30, good, history, e, connect=connect)
+    assert out.switched and calls == ["Office"] and wlan.on == "Office"

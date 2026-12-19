@@ -1,0 +1,157 @@
+"""When to switch: bad streak, margin, cooldown, security rules. Plus switch-and-verify with rollback."""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+
+from .config import Config
+from .log import decision_log
+from .probe import ProbeResult
+from .scoring import recent_score, sample_quality
+from .wlan import Profile, VisibleNetwork, auth_class, is_secure_auth
+
+
+@dataclass
+class Candidate:
+    profile: Profile
+    network: VisibleNetwork
+    score: float | None
+
+
+@dataclass
+class Decision:
+    switch: bool
+    reason: str
+    target: Candidate | None = None
+
+
+@dataclass
+class SwitchOutcome:
+    switched: bool
+    rolled_back: bool
+    reason: str
+    new_quality: float | None = None
+
+
+def security_mismatch(profile: Profile, network: VisibleNetwork) -> bool:
+    return auth_class(network.auth) not in {auth_class(a) for a in profile.auth}
+
+
+def evil_twin_warnings(profiles: list[Profile], visible: list[VisibleNetwork]) -> list[str]:
+    warnings = []
+    for p in profiles:
+        for n in visible:
+            if n.ssid == p.ssid and security_mismatch(p, n):
+                warnings.append(
+                    f'"{n.ssid}" is visible with {n.auth or "unknown"} security, but your saved profile uses '
+                    f'{"/".join(p.auth) or "unknown"}. It may be a fake copy of the network.'
+                )
+    return warnings
+
+
+def ineligible_reason(profile: Profile, networks: list[VisibleNetwork], cfg: Config) -> str | None:
+    if profile.name in cfg.deny_list:
+        return "on deny list"
+    if cfg.allow_list and profile.name not in cfg.allow_list:
+        return "not on allow list"
+    if not profile.secure:
+        return "saved profile is not WPA2/WPA3"
+    if not networks:
+        return "not visible"
+    if any(security_mismatch(profile, n) or not is_secure_auth(n.auth) for n in networks):
+        return "visible security type differs from saved profile"
+    if max((n.signal or 0) for n in networks) < cfg.min_signal:
+        return "weak signal"
+    return None
+
+
+class DecisionEngine:
+    def __init__(self, cfg: Config, clock=time.time):
+        self.cfg = cfg
+        self.clock = clock
+        self.bad_streak = 0
+        self.last_switch: float | None = None
+        self._failed_until: dict[str, float] = {}
+
+    def record_quality(self, quality: float) -> None:
+        self.bad_streak = self.bad_streak + 1 if quality < self.cfg.bad_quality else 0
+
+    def cooldown_left(self) -> float:
+        if self.last_switch is None:
+            return 0.0
+        return max(0.0, self.cfg.cooldown_s - (self.clock() - self.last_switch))
+
+    def note_switch(self) -> None:
+        self.last_switch = self.clock()
+        self.bad_streak = 0
+
+    def note_failed(self, name: str) -> None:
+        """Benched a candidate that could not be joined or verified; others stay eligible."""
+        self._failed_until[name] = self.clock() + self.cfg.cooldown_s
+
+    def required_score(self, current_score: float) -> float:
+        return min(100.0, max(self.cfg.min_good_score, current_score * (1 + self.cfg.switch_margin)))
+
+    def ready_candidates(self, current: str, candidates: list[Candidate]) -> list[Candidate]:
+        """Scored alternatives, excluding the current network and recently failed targets."""
+        now = self.clock()
+        return [c for c in candidates if c.profile.name != current and c.score is not None
+                and self._failed_until.get(c.profile.name, 0.0) <= now]
+
+    def evaluate(self, current: str, current_score: float, candidates: list[Candidate],
+                 emergency: bool = False) -> Decision:
+        if not emergency:
+            need = self.cfg.bad_checks_in_row
+            if self.bad_streak < need:
+                return Decision(False, "Current network is fine" if self.bad_streak == 0
+                                else f"Current network bad {self.bad_streak}/{need} checks")
+            left = self.cooldown_left()
+            if left > 0:
+                return Decision(False, f"Cooldown: {int(left)}s until next switch")
+        scored = [c for c in candidates if c.profile.name != current and c.score is not None]
+        if not scored:
+            return Decision(False, "Current network is bad, no tested alternative yet")
+        ready = self.ready_candidates(current, candidates)
+        if not ready:
+            return Decision(False, "Current network is bad, every tested alternative recently failed")
+        best = max(ready, key=lambda c: c.score)
+        if emergency:
+            if best.score <= 0:
+                return Decision(False, f"Best alternative {best.profile.name} also failed its last test")
+            return Decision(True, f"Emergency switch to {best.profile.name} (score {best.score:.0f})", best)
+        required = self.required_score(current_score)
+        if best.score < required:
+            return Decision(False, f"Best alternative {best.profile.name} scores {best.score:.0f}, needs {required:.0f}")
+        return Decision(True, f"Switching to {best.profile.name} ({best.score:.0f} vs {current_score:.0f})", best)
+
+
+def switch_and_verify(wlan, interface: str, old_profile: str, target_profile: str, old_score: float,
+                      probe_fn, history, engine: DecisionEngine, connect=None) -> SwitchOutcome:
+    """Connect to the winner, probe it, and roll back if it is worse than the old network."""
+    connect = connect or wlan.connect
+    decision_log.info("switch %s -> %s (old score %.0f)", old_profile, target_profile, old_score)
+    if not connect(target_profile, interface):
+        history.add(target_profile, "", ProbeResult.failed("connect failed"))
+        engine.note_failed(target_profile)
+        back = connect(old_profile, interface)
+        decision_log.warning("could not connect to %s, rollback %s", target_profile, "ok" if back else "FAILED")
+        reason = (f"Could not join {target_profile}; back on {old_profile}" if back
+                  else f"Could not join {target_profile}; could not return to {old_profile}")
+        return SwitchOutcome(False, True, reason)
+    cur = wlan.current(interface)
+    result = probe_fn(speed_test=True)
+    history.add(target_profile, cur.bssid if cur else "", result)
+    quality = sample_quality(result)
+    new_score = recent_score(quality, cur.signal if cur else None)
+    if not result.ok or new_score < old_score:
+        back = connect(old_profile, interface)
+        engine.note_failed(target_profile)
+        detail = (f"{target_profile} failed its test ({result.error or 'unreachable'})"
+                  if not result.ok else f"{target_profile} was worse ({new_score:.0f})")
+        decision_log.warning("%s, rollback %s", detail, "ok" if back else "FAILED")
+        reason = (f"{detail}; back on {old_profile}" if back
+                  else f"{detail}; could not return to {old_profile}")
+        return SwitchOutcome(False, True, reason, new_score)
+    engine.note_switch()
+    decision_log.info("switched to %s, quality %.0f", target_profile, new_score)
+    return SwitchOutcome(True, False, f"Switched to {target_profile} (quality {new_score:.0f})", new_score)

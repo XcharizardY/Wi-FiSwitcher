@@ -1,0 +1,84 @@
+"""PyQt6 Settings window built from settings.SECTIONS."""
+from __future__ import annotations
+
+from PyQt6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QGroupBox,
+                             QLabel, QSpinBox, QVBoxLayout)
+
+from . import autostart
+from .config import CONFIG_LIMITS, Config
+from .settings import SECTIONS, apply_values, display_value
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, cfg: Config, backend: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("WifiPicker settings")
+        self.setMinimumWidth(460)
+        self._inputs: dict[str, QSpinBox | QDoubleSpinBox] = {}
+        self.avoid_metered = QCheckBox("Avoid speed tests and idle tests on metered connections")
+        self.avoid_metered.setChecked(cfg.avoid_metered_data)
+        self.avoid_metered.setToolTip(
+            "Uses the Windows connection cost (Fixed/Variable, or near/over the data limit). "
+            "Needed switches still happen without the speed-test download.")
+        layout = QVBoxLayout(self)
+        for title, items in SECTIONS:
+            box = QGroupBox(title)
+            form = QFormLayout(box)
+            if title == "Data & battery":
+                form.addRow(self.avoid_metered)
+            for s in items:
+                spin = QDoubleSpinBox() if s.decimals else QSpinBox()
+                if s.decimals:
+                    spin.setDecimals(s.decimals)
+                spin.setRange(s.minimum, s.maximum)
+                spin.setValue(display_value(cfg, s) if s.decimals else int(display_value(cfg, s)))
+                spin.setSuffix(f" {s.unit}")
+                spin.setAccessibleName(s.label)
+                self._inputs[s.field] = spin
+                form.addRow(s.label, spin)
+            layout.addWidget(box)
+
+        general = QGroupBox("General")
+        form = QFormLayout(general)
+        self.notify = QCheckBox("Show a notification when WifiPicker switches networks")
+        self.notify.setChecked(cfg.notify_switches)
+        self.undo_window = QSpinBox()
+        undo_low, undo_high = CONFIG_LIMITS["undo_window_s"]
+        self.undo_window.setRange(int(undo_low), int(undo_high))
+        self.undo_window.setSuffix(" s")
+        self.undo_window.setValue(cfg.undo_window_s)
+        self.autostart = QCheckBox("Start WifiPicker when I sign in to Windows")
+        self.autostart.setChecked(autostart.is_enabled())
+        self.autostart.setEnabled(autostart.supported())
+        if not autostart.supported():
+            self.autostart.setToolTip("Available in the built WifiPicker.exe")
+        form.addRow(self.notify)
+        form.addRow("Undo is offered for", self.undo_window)
+        form.addRow(self.autostart)
+        layout.addWidget(general)
+
+        layout.addWidget(QLabel(f"Wi-Fi access: {'Windows Native Wifi API' if backend == 'wlanapi' else 'netsh (fallback)'}"))
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+                                   | QDialogButtonBox.StandardButton.RestoreDefaults)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        buttons.button(QDialogButtonBox.StandardButton.RestoreDefaults).clicked.connect(self.restore_defaults)
+        layout.addWidget(buttons)
+
+    def restore_defaults(self) -> None:
+        defaults = Config()
+        for title, items in SECTIONS:
+            for s in items:
+                value = display_value(defaults, s)
+                self._inputs[s.field].setValue(value if s.decimals else int(value))
+        self.notify.setChecked(defaults.notify_switches)
+        self.avoid_metered.setChecked(defaults.avoid_metered_data)
+        self.undo_window.setValue(defaults.undo_window_s)
+
+    def apply(self, cfg: Config) -> None:
+        apply_values(cfg, {name: spin.value() for name, spin in self._inputs.items()})
+        cfg.notify_switches = self.notify.isChecked()
+        cfg.avoid_metered_data = self.avoid_metered.isChecked()
+        cfg.undo_window_s = self.undo_window.value()
+        if self.autostart.isEnabled():
+            autostart.set_enabled(self.autostart.isChecked())

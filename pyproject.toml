@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wifipicker"
+version = "0.1.0"
+description = "Windows tray app that keeps you on the best saved Wi-Fi network"
+requires-python = ">=3.10"
+dependencies = ["PyQt6>=6.5", "psutil>=5.9"]
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "pyinstaller>=6"]
+
+[project.scripts]
+wifipicker-cli = "wifipicker.cli:main"
+
+[project.gui-scripts]
+wifipicker = "wifipicker.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
