@@ -28,6 +28,9 @@ CONFIG_LIMITS: dict[str, tuple[float, float]] = {
     "history_keep_days": (1, 365),
     "undo_window_s": (10, 3600),
     "battery_pause_pct": (0, 100),
+    "steer_signal_gap": (5, 80),
+    "steer_checks_in_row": (1, 10),
+    "steer_cooldown_s": (60, 86400),
 }
 
 
@@ -55,6 +58,10 @@ class Config:
     notify_switches: bool = True
     avoid_metered_data: bool = True
     battery_pause_pct: int = 20
+    steer_same_ssid: bool = True
+    steer_signal_gap: int = 20
+    steer_checks_in_row: int = 2
+    steer_cooldown_s: int = 600
     undo_window_s: int = 300
 
 

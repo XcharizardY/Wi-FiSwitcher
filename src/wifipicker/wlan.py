@@ -58,6 +58,7 @@ class Bss:
     signal: int | None = None
     channel: str = ""
     band: str = ""
+    rssi_dbm: int | None = None
 
 
 @dataclass
@@ -82,10 +83,24 @@ class CurrentConnection:
     auth: str = ""
     signal: int | None = None
     profile: str = ""
+    rx_rate_mbps: float | None = None
+    tx_rate_mbps: float | None = None
 
     @property
     def connected(self) -> bool:
         return self.state == "connected"
+
+
+def find_bss(bssid: str, visible: list[VisibleNetwork]) -> Bss | None:
+    """Return the visible access point with this BSSID (case-insensitive), or None."""
+    wanted = (bssid or "").lower()
+    if not wanted:
+        return None
+    for net in visible:
+        for bss in net.bsses:
+            if bss.bssid.lower() == wanted:
+                return bss
+    return None
 
 
 def _decode(data: bytes) -> str:
@@ -180,6 +195,8 @@ def parse_networks(text: str) -> list[VisibleNetwork]:
             bss.signal = _pct(value)
         elif key == "Channel" and bss is not None:
             bss.channel = value
+        elif key == "Band" and bss is not None:
+            bss.band = value
     return nets
 
 
@@ -210,6 +227,7 @@ def has_ipv4(interface: str) -> bool:
 
 class WlanClient:
     backend = "netsh"
+    supports_bssid = False
 
     def __init__(self, runner: Callable[[list[str]], str] = run_netsh,
                  ip_check: Callable[[str], bool] = has_ipv4, sleep=time.sleep):
@@ -255,13 +273,15 @@ class WlanClient:
     def recover(self) -> None:
         """Reset backend state after an error (netsh keeps no state, so nothing to do)."""
 
-    def _request_connect(self, profile: str, interface: str) -> None:
+    def _request_connect(self, profile: str, interface: str, bssid: str | None = None) -> None:
+        # netsh cannot target a single access point, so bssid is ignored here.
         self._run(["connect", f"name={_safe_arg(profile)}", *self._iface_arg(interface)])
 
-    def connect(self, profile: str, interface: str, timeout: float = 20.0) -> bool:
+    def connect(self, profile: str, interface: str, timeout: float = 20.0,
+                bssid: str | None = None) -> bool:
         """Connect to a saved profile and wait until it has an IPv4 address."""
         try:
-            self._request_connect(profile, interface)
+            self._request_connect(profile, interface, bssid)
         except WlanError:
             return False
         deadline = time.monotonic() + timeout

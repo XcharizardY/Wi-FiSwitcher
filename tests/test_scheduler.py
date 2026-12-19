@@ -21,6 +21,7 @@ class World:
         self.captive_probe: set[str] = set()
         self.timeouts: list[float] = []
         self.speed_flags: list[bool] = []
+        self.bssid_calls: list[tuple[str, str]] = []
 
     def clock(self):
         return self.t
@@ -35,9 +36,11 @@ class World:
     def visible_networks(self, interface=None):
         return [VisibleNetwork(n, "WPA2-Personal", "CCMP", [Bss("bb", 80)]) for n in self.quality]
 
-    def connect(self, profile, interface, timeout=20.0):
+    def connect(self, profile, interface, timeout=20.0, bssid=None):
         self.calls.append(profile)
         self.timeouts.append(timeout)
+        if bssid is not None:
+            self.bssid_calls.append((profile, bssid))
         if profile in self.fail:
             return False
         self.on = profile
@@ -77,6 +80,64 @@ def make(world, conditions=None, **cfg):
     s = Scheduler(config, world, History(":memory:"), DecisionEngine(config, world.clock), world,
                   probe_fn=world.probe, on_status=statuses.append, clock=world.clock, conditions=conditions)
     return s, statuses
+
+
+class ApWorld(World):
+    """Multi-access-point world: per-BSSID signals and BSSID-targeted connects."""
+
+    supports_bssid = True
+
+    def __init__(self, aps, quality=None, on="Home", on_bssid=None, idle=True):
+        q = {ssid: GOOD for ssid in aps}
+        q.update(quality or {})
+        super().__init__(q, on)
+        self.aps = {ssid: list(bsses) for ssid, bsses in aps.items()}
+        self.on_bssid = on_bssid or self.aps[on][0].bssid
+        self.idle = idle
+        self.bssid_mode = "honor"  # honor | ignore | fail
+
+    def _ap(self, bssid):
+        for bsses in self.aps.values():
+            for b in bsses:
+                if b.bssid.lower() == (bssid or "").lower():
+                    return b
+        return None
+
+    def current(self, interface=None):
+        ap = self._ap(self.on_bssid)
+        return CurrentConnection("Wi-Fi", "connected", self.on, self.on_bssid, "WPA2-Personal",
+                                 ap.signal if ap is not None else 80, self.on,
+                                 rx_rate_mbps=866.7, tx_rate_mbps=780.0)
+
+    def profiles(self, interface=None):
+        return [Profile(n, n, ("WPA2-Personal",)) for n in self.quality]
+
+    def visible_networks(self, interface=None):
+        return [VisibleNetwork(ssid, "WPA2-Personal", "CCMP", list(bsses))
+                for ssid, bsses in self.aps.items()]
+
+    def connect(self, profile, interface, timeout=20.0, bssid=None):
+        self.calls.append(profile)
+        self.timeouts.append(timeout)
+        if bssid is not None:
+            self.bssid_calls.append((profile, bssid))
+        if profile in self.fail:
+            return False
+        if bssid is not None:
+            if self.bssid_mode == "fail":
+                return False
+            if self.bssid_mode == "ignore":
+                self.on = profile
+                return True
+            if not any(b.bssid.lower() == bssid.lower() for b in self.aps.get(profile, [])):
+                return False
+            self.on, self.on_bssid = profile, bssid
+            return True
+        self.on = profile
+        bsses = self.aps.get(profile) or []
+        if bsses and not any(b.bssid.lower() == self.on_bssid.lower() for b in bsses):
+            self.on_bssid = bsses[0].bssid
+        return True
 
 
 class FakeConditions:
@@ -175,8 +236,8 @@ class InterruptWorld(World):
         self.trip_block: str | None = None
         self._tripped = False
 
-    def connect(self, profile, interface, timeout=20.0):
-        ok = super().connect(profile, interface, timeout)
+    def connect(self, profile, interface, timeout=20.0, bssid=None):
+        ok = super().connect(profile, interface, timeout, bssid)
         if ok and profile == self.interrupt_on:
             self._tripped = True
         return ok
@@ -709,3 +770,261 @@ def test_forced_check_invalidates_conditions():
     s._wake = wake
     s.run()
     assert cond.invalidations == 1 and len(cond.keys) == 1
+
+
+def make_ap_world(aps=None, **kwargs):
+    return ApWorld(aps or {"Home": [Bss("b1", 50, "36", "5 GHz"), Bss("b2", 80, "149", "5 GHz")]},
+                   **kwargs)
+
+
+def test_steers_to_stronger_ap_after_consecutive_checks():
+    w = make_ap_world()
+    events = []
+    s, statuses = make(w, steer_checks_in_row=2)
+    s._on_switch = events.append
+    s._last_sweep = w.t
+    s.tick()
+    assert w.bssid_calls == [] and s._steer_streak == 1
+    assert statuses[-1]["note"] == "Current network is fine"
+    assert statuses[-1]["bssid"] == "b1" and statuses[-1]["band"] == "5 GHz"
+    assert statuses[-1]["channel"] == "36" and statuses[-1].get("rssi_dbm") is None
+    assert statuses[-1]["rx_rate_mbps"] == 866.7 and statuses[-1]["tx_rate_mbps"] == 780.0
+    w.t += 45
+    s.tick()
+    assert w.bssid_calls == [("Home", "b2")] and w.on_bssid == "b2"
+    assert w.calls == ["Home"]
+    assert statuses[-1]["note"] == "Steered to a stronger access point (signal 50% → 80%)"
+    assert statuses[-1]["bssid"] == "b2" and statuses[-1]["band"] == "5 GHz"
+    assert statuses[-1]["channel"] == "149"
+    assert s._settle_until == w.t + s.SETTLE_GRACE_S
+    assert s.last_switch is None and events == [] and not s.undo_available()
+    assert s.engine.last_switch is None
+    assert len(w.speed_flags) == 2 and w.speed_flags[-1] is False  # no probe or speed test from steering
+
+
+def test_steer_ignores_small_signal_gap():
+    w = make_ap_world({"Home": [Bss("b1", 70, "36", "5 GHz"), Bss("b2", 85, "149", "5 GHz")]})
+    s, statuses = make(w, steer_checks_in_row=1)
+    s._last_sweep = w.t
+    for _ in range(3):
+        s.tick()
+        w.t += 45
+    assert w.bssid_calls == [] and w.on_bssid == "b1"
+    assert statuses[-1]["note"] == "Current network is fine"
+
+
+def test_steer_held_while_busy_then_runs_when_idle():
+    w = make_ap_world(idle=False)
+    s, statuses = make(w, steer_checks_in_row=2)
+    s._last_sweep = w.t
+    s.tick()
+    assert w.bssid_calls == [] and statuses[-1]["note"] == "Current network is fine"
+    w.t += 45
+    s.tick()
+    assert w.bssid_calls == []
+    assert statuses[-1]["note"] == "Stronger access point found, steer held: recent keyboard or mouse input"
+    assert s._steer_streak == 2
+    w.idle = True
+    w.t += 45
+    s.tick()
+    assert w.bssid_calls == [("Home", "b2")] and w.on_bssid == "b2"
+
+
+def test_steer_held_during_call_or_vpn():
+    w = make_ap_world()
+    w.block = "call in progress"
+    s, statuses = make(w, steer_checks_in_row=1)
+    s._last_sweep = w.t
+    s.tick()
+    assert w.bssid_calls == []
+    assert statuses[-1]["note"] == "Stronger access point found, steer held: call in progress"
+
+
+def test_steer_held_during_manual_grace_then_expires():
+    w = make_ap_world()
+    s, statuses = make(w, steer_checks_in_row=1)
+    s._last_sweep = w.t
+    s._start_manual_grace(w.t)
+    s.tick()
+    assert w.bssid_calls == []
+    assert statuses[-1]["note"] == "Stronger access point found, steer held: manual network choice"
+    w.t = s._manual_until + 1
+    s.tick()
+    assert w.bssid_calls == [("Home", "b2")] and w.on_bssid == "b2"
+
+
+def test_steer_prefers_5ghz_and_waits_for_cooldown_before_next_steer():
+    w = ApWorld({"Home": [Bss("b1", 30, "36", "5 GHz"),
+                          Bss("b2", 55, "40", "5 GHz"),
+                          Bss("b3", 90, "6", "2.4 GHz")]}, on_bssid="b1", idle=True)
+    s, statuses = make(w, steer_checks_in_row=1, steer_cooldown_s=600)
+    s._last_sweep = w.t
+    s.tick()
+    assert w.on_bssid == "b2" and w.bssid_calls == [("Home", "b2")]
+    steer_at = w.t
+    w.t += 45
+    s.tick()
+    assert w.on_bssid == "b2" and w.bssid_calls == [("Home", "b2")]
+    assert statuses[-1]["note"] == "Current network is fine"
+    w.t = steer_at + 600
+    s.tick()
+    assert w.on_bssid == "b3"
+    assert w.bssid_calls == [("Home", "b2"), ("Home", "b3")]
+    assert statuses[-1]["note"] == "Steered to a stronger access point (signal 55% → 90%)"
+
+
+def test_ignored_and_failed_steer_targets_are_benched():
+    w = make_ap_world()
+    w.bssid_mode = "ignore"
+    s, statuses = make(w, steer_checks_in_row=1, steer_cooldown_s=600)
+    s._last_sweep = w.t
+    s.tick()
+    assert w.bssid_calls == [("Home", "b2")] and w.on_bssid == "b1"
+    assert statuses[-1]["note"] == "Could not steer to a stronger access point (signal 50% → 80%)"
+    assert s._steer_benched_until == {"b2": w.t + 600}
+    assert s._steer_cooldown_until == w.t + 600
+    w.t += 45
+    s.tick()
+    assert w.bssid_calls == [("Home", "b2")]
+    assert statuses[-1]["note"] == "Current network is fine"
+    w.bssid_mode = "honor"
+    w.t = s._steer_cooldown_until
+    s.tick()
+    assert w.bssid_calls == [("Home", "b2"), ("Home", "b2")]
+    assert w.on_bssid == "b2"
+    assert statuses[-1]["note"] == "Steered to a stronger access point (signal 50% → 80%)"
+
+    w = make_ap_world()
+    w.bssid_mode = "fail"
+    s, statuses = make(w, steer_checks_in_row=1, steer_cooldown_s=600)
+    s._last_sweep = w.t
+    s.tick()
+    assert w.bssid_calls == [("Home", "b2")] and w.on_bssid == "b1"
+    assert statuses[-1]["note"] == "Could not steer to a stronger access point (signal 50% → 80%)"
+    assert "b2" in s._steer_benched_until
+
+
+def test_netsh_backend_skips_ap_steering():
+    w = make_ap_world()
+    w.supports_bssid = False
+    s, statuses = make(w, steer_checks_in_row=1)
+    s._last_sweep = w.t
+    s.tick()
+    assert w.bssid_calls == [] and w.on_bssid == "b1"
+    assert statuses[-1]["note"] == "Current network is fine"
+
+
+def test_paused_check_does_not_steer():
+    w = make_ap_world()
+    s, statuses = make(w, steer_checks_in_row=1)
+    s._last_sweep = w.t
+    s.tick(allow_actions=False)
+    assert w.bssid_calls == [] and statuses[-1]["state"] == "paused"
+
+
+def test_emergency_ssid_switch_takes_priority_and_never_steers():
+    w = ApWorld({"Home": [Bss("b1", 50, "36", "5 GHz"), Bss("b2", 99, "149", "5 GHz")],
+                 "Office": [Bss("c1", 80, "6", "2.4 GHz")]}, idle=True)
+    w.fail_probe = {"Home"}
+    s, statuses = make(w, steer_checks_in_row=1)
+    s._last_sweep = w.t
+    s.history.add("Office", "c1", ProbeResult(w.t - 10, True, *GOOD, False))
+    s.tick()
+    assert w.on == "Office" and w.bssid_calls == []
+    assert "Switched to Office" in statuses[-1]["note"]
+
+
+def test_ssid_switch_takes_priority_over_steering_on_same_tick():
+    w = ApWorld({"Home": [Bss("b1", 50, "36", "5 GHz"), Bss("b2", 99, "149", "5 GHz")],
+                 "Office": [Bss("c1", 80, "6", "2.4 GHz")]},
+                quality={"Home": BAD, "Office": GOOD}, idle=True)
+    s, statuses = make(w, steer_checks_in_row=1, bad_checks_in_row=1)
+    s._last_sweep = w.t
+    s.history.add("Office", "c1", ProbeResult(w.t - 10, True, *GOOD, False))
+    s.tick()
+    assert w.on == "Office" and w.bssid_calls == []
+    assert "Switched to Office" in statuses[-1]["note"]
+
+
+def test_steer_arms_settle_window_and_rechecks():
+    w = make_ap_world()
+    s, statuses = make(w, steer_checks_in_row=1)
+    s._last_sweep = w.t
+    s.tick()
+    assert w.on_bssid == "b2"
+    steered_at = w.t
+    history_len = len(s.history.recent("Home"))
+    w.fail_probe = {"Home"}
+    w.t = steered_at + 3
+    s.tick()
+    assert statuses[-1]["state"] == "settling"
+    assert statuses[-1]["note"] == "Waiting for the connection to settle"
+    assert statuses[-1]["bssid"] == "b2"
+    assert s._next_delay == s.SETTLE_RECHECK_S
+    assert len(s.history.recent("Home")) == history_len
+    assert w.bssid_calls == [("Home", "b2")]
+    w.fail_probe = set()
+    w.t = steered_at + s.SETTLE_GRACE_S + 1
+    s.tick()
+    assert statuses[-1]["state"] == "good"
+
+
+def test_steer_skipped_on_tick_that_runs_idle_sweep():
+    w = ApWorld({"Home": [Bss("b1", 50, "36", "5 GHz"), Bss("b2", 80, "149", "5 GHz")],
+                 "Office": [Bss("c1", 70, "6", "2.4 GHz")]}, idle=True)
+    s, statuses = make(w, steer_checks_in_row=1)
+    s.tick()  # idle sweep is due (last sweep never ran): tests Office and returns to Home
+    assert w.calls == ["Office", "Home"] and w.bssid_calls == []
+    assert "checked Office; staying on Home" in statuses[-1]["note"]
+    assert w.on_bssid == "b1"
+    w.t += 45
+    s.tick()
+    assert w.bssid_calls == [("Home", "b2")] and w.on_bssid == "b2"
+
+
+def test_emergency_without_alternative_never_steers():
+    w = ApWorld({"Home": [Bss("b1", 40, "36", "5 GHz"), Bss("b2", 95, "149", "5 GHz")]}, idle=True)
+    w.fail_probe = {"Home"}
+    s, statuses = make(w, steer_checks_in_row=1)
+    s._last_sweep = w.t
+    s.tick()
+    assert w.bssid_calls == [] and w.on_bssid == "b1"
+    assert "Steered" not in statuses[-1]["note"] and "steer held" not in statuses[-1]["note"]
+    assert s._steer_streak == 0 and w.speed_flags == [True]  # no speed test during emergency probe
+
+
+def test_steer_disabled_in_config():
+    w = make_ap_world()
+    s, statuses = make(w, steer_checks_in_row=1, steer_same_ssid=False)
+    s._last_sweep = w.t
+    s.tick()
+    assert w.bssid_calls == [] and w.on_bssid == "b1"
+    assert statuses[-1]["note"] == "Current network is fine"
+
+
+def test_steer_streak_restarts_when_the_best_target_changes():
+    w = ApWorld({"Home": [Bss("b1", 30), Bss("b2", 60), Bss("b3", 90)]}, idle=True)
+    s, statuses = make(w, steer_checks_in_row=2)
+    s._last_sweep = w.t
+    s.tick()
+    assert s._steer_pair == ("b1", "b3") and s._steer_streak == 1
+    w.aps["Home"] = [Bss("b1", 30), Bss("b2", 60)]
+    w.t += 45
+    s.tick()
+    assert s._steer_pair == ("b1", "b2") and s._steer_streak == 1
+    assert w.bssid_calls == [] and w.on_bssid == "b1"
+    w.t += 45
+    s.tick()
+    assert w.bssid_calls == [("Home", "b2")] and w.on_bssid == "b2"
+    assert statuses[-1]["note"] == "Steered to a stronger access point (signal 30% → 60%)"
+
+
+def test_ap_status_includes_rssi_band_channel_and_rates():
+    cur = CurrentConnection("Wi-Fi", "connected", "Home", "aa", "WPA2-Personal", 60, "Home",
+                            rx_rate_mbps=866.7, tx_rate_mbps=780.0)
+    visible = [VisibleNetwork("Home", bsses=[Bss("AA", 60, "36", "5 GHz", -52)])]
+    assert Scheduler._ap_status(cur, visible) == {
+        "bssid": "aa", "rx_rate_mbps": 866.7, "tx_rate_mbps": 780.0,
+        "band": "5 GHz", "channel": "36", "rssi_dbm": -52,
+    }
+    assert Scheduler._ap_status(CurrentConnection("Wi-Fi", "disconnected")) == {}

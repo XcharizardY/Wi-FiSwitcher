@@ -70,6 +70,28 @@ def test_battery_and_metered_settings_are_validated(tmp_path):
     assert Config().avoid_metered_data is True and Config().battery_pause_pct == 20
 
 
+def test_steering_settings_are_validated(tmp_path):
+    defaults = Config()
+    assert defaults.steer_same_ssid is True and defaults.steer_signal_gap == 20
+    assert defaults.steer_checks_in_row == 2 and defaults.steer_cooldown_s == 600
+    cfg = load_config(_write(tmp_path, {
+        "steer_same_ssid": False, "steer_signal_gap": 0, "steer_checks_in_row": 99,
+        "steer_cooldown_s": 1,
+    }))
+    assert cfg.steer_same_ssid is False
+    assert cfg.steer_signal_gap == 5 and cfg.steer_checks_in_row == 10 and cfg.steer_cooldown_s == 60
+    cfg = load_config(_write(tmp_path, {
+        "steer_signal_gap": 999, "steer_checks_in_row": 0, "steer_cooldown_s": 10 ** 9,
+    }))
+    assert cfg.steer_signal_gap == 80 and cfg.steer_checks_in_row == 1 and cfg.steer_cooldown_s == 86400
+    cfg = load_config(_write(tmp_path, {
+        "steer_same_ssid": 0, "steer_signal_gap": "lots", "steer_checks_in_row": True,
+        "steer_cooldown_s": None,
+    }))
+    assert cfg.steer_same_ssid is True and cfg.steer_signal_gap == 20
+    assert cfg.steer_checks_in_row == 2 and cfg.steer_cooldown_s == 600
+
+
 def test_every_numeric_config_field_has_limits():
     numeric = {
         f.name for f in fields(Config)

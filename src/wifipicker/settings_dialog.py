@@ -20,10 +20,17 @@ class SettingsDialog(QDialog):
         self.avoid_metered.setToolTip(
             "Uses the Windows connection cost (Fixed/Variable, or near/over the data limit). "
             "Needed switches still happen without the speed-test download.")
+        self.steer_same_ssid = QCheckBox("Steer to a stronger access point of the same Wi-Fi network")
+        self.steer_same_ssid.setChecked(cfg.steer_same_ssid)
+        self.steer_same_ssid.setToolTip(
+            "On mesh or multi-access-point networks, reconnects to a stronger access point of the same "
+            "SSID while you are idle. Uses the Windows native Wi-Fi backend; no notification or undo.")
         layout = QVBoxLayout(self)
         for title, items in SECTIONS:
             box = QGroupBox(title)
             form = QFormLayout(box)
+            if title == "Access points":
+                form.addRow(self.steer_same_ssid)
             if title == "Data & battery":
                 form.addRow(self.avoid_metered)
             for s in items:
@@ -73,12 +80,14 @@ class SettingsDialog(QDialog):
                 self._inputs[s.field].setValue(value if s.decimals else int(value))
         self.notify.setChecked(defaults.notify_switches)
         self.avoid_metered.setChecked(defaults.avoid_metered_data)
+        self.steer_same_ssid.setChecked(defaults.steer_same_ssid)
         self.undo_window.setValue(defaults.undo_window_s)
 
     def apply(self, cfg: Config) -> None:
         apply_values(cfg, {name: spin.value() for name, spin in self._inputs.items()})
         cfg.notify_switches = self.notify.isChecked()
         cfg.avoid_metered_data = self.avoid_metered.isChecked()
+        cfg.steer_same_ssid = self.steer_same_ssid.isChecked()
         cfg.undo_window_s = self.undo_window.value()
         if self.autostart.isEnabled():
             autostart.set_enabled(self.autostart.isChecked())

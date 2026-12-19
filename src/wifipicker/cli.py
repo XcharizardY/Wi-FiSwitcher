@@ -1,7 +1,8 @@
 """Command-line checks for the build phases and the first-steps tests.
 
-  python -m wifipicker.cli list                 # phase 1: profiles, current, visible
-  python -m wifipicker.cli probe [--speed]      # phase 2: one probe of the current network
+  python -m wifipicker.cli list                 # saved profiles, current connection, visible networks
+  python -m wifipicker.cli aps                  # per-access-point signal, band, channel, congestion, rates
+  python -m wifipicker.cli probe [--speed]      # one probe of the current network
   python -m wifipicker.cli snapshot             # saved profile order + connection modes
   python -m wifipicker.cli switch-gap NAME [--back]   # risk test: switch gap and side effects
 """
@@ -16,7 +17,8 @@ from dataclasses import asdict
 
 from .probe import probe, tcp_connect_ms
 from .scoring import sample_quality
-from .wlan import WlanClient, WlanError
+from .steering import channel_congestion
+from .wlan import WlanClient, WlanError, find_bss
 
 
 def longest_gap(samples: list[tuple[float, bool]]) -> float:
@@ -71,6 +73,74 @@ def cmd_list(wlan: WlanClient, _args) -> int:
     return 0
 
 
+def _mbps(value: float | None) -> str:
+    return "?" if value is None else f"{value:g} Mbps"
+
+
+def format_aps(wlan: WlanClient) -> list[str]:
+    """Per-access-point report: current AP and link rates plus visible/saved BSSIDs."""
+    cur = wlan.current()
+    iface = cur.interface if cur else None
+    profiles = wlan.profiles(iface)
+    visible = wlan.visible_networks(iface)
+    counts = channel_congestion(visible)
+    lines: list[str] = []
+    if cur is not None and cur.connected:
+        lines.append(f"Current: {cur.profile or cur.ssid} on {cur.interface} "
+                     f"(signal {cur.signal if cur.signal is not None else '?'}%)")
+        details: list[str] = []
+        if cur.bssid:
+            details.append(f"AP {cur.bssid}")
+        bss = find_bss(cur.bssid, visible)
+        if bss is not None:
+            if bss.band:
+                details.append(bss.band)
+            if bss.channel:
+                details.append(f"ch {bss.channel}")
+            if bss.rssi_dbm is not None:
+                details.append(f"{bss.rssi_dbm} dBm")
+        if cur.rx_rate_mbps is not None or cur.tx_rate_mbps is not None:
+            details.append(f"link rx {_mbps(cur.rx_rate_mbps)}, tx {_mbps(cur.tx_rate_mbps)}")
+        else:
+            details.append("link rates unavailable")
+        lines.append("  " + " · ".join(details))
+    else:
+        lines.append("Current: not connected")
+    lines.append("")
+    lines.append("Access points (* = connected; congestion = visible BSSIDs on that band/channel):")
+    saved: dict[str, list[str]] = {}
+    for p in profiles:
+        saved.setdefault(p.ssid, []).append(p.name)
+    current_bssid = (cur.bssid if cur else "").lower()
+    for net in sorted(visible, key=lambda n: (-(n.signal or 0), n.ssid)):
+        label = net.ssid or "<hidden>"
+        names = saved.get(net.ssid, [])
+        tag = f"saved: {', '.join(names)}" if names else "not saved"
+        lines.append(f"  {label} [{tag}] {net.auth or 'unknown security'}")
+        for b in sorted(net.bsses, key=lambda b: (-(b.signal or 0), b.bssid)):
+            mark = "*" if b.bssid.lower() == current_bssid else " "
+            bits = [b.bssid or "<no BSSID>", f"signal {b.signal if b.signal is not None else '?'}%"]
+            if b.band:
+                bits.append(b.band)
+            if b.channel:
+                bits.append(f"ch {b.channel}")
+                bits.append(f"congestion {counts.get((b.band, b.channel), 0)}")
+            if b.rssi_dbm is not None:
+                bits.append(f"{b.rssi_dbm} dBm")
+            lines.append(f"    {mark} " + " · ".join(bits))
+    visible_ssids = {n.ssid for n in visible}
+    missing = [p.name for p in profiles if p.ssid not in visible_ssids]
+    if missing:
+        lines.append("  Saved but not visible: " + ", ".join(missing))
+    return lines
+
+
+def cmd_aps(wlan: WlanClient, _args) -> int:
+    for line in format_aps(wlan):
+        print(line)
+    return 0
+
+
 def cmd_probe(_wlan, args) -> int:
     start = time.perf_counter()
     r = probe(speed_test=args.speed)
@@ -118,6 +188,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="wifipicker-cli")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list")
+    sub.add_parser("aps")
     p = sub.add_parser("probe")
     p.add_argument("--speed", action="store_true")
     sub.add_parser("snapshot")
@@ -125,7 +196,8 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("profile")
     g.add_argument("--back", action="store_true", help="switch back afterwards and measure again")
     args = parser.parse_args(argv)
-    handlers = {"list": cmd_list, "probe": cmd_probe, "snapshot": cmd_snapshot, "switch-gap": cmd_switch_gap}
+    handlers = {"list": cmd_list, "aps": cmd_aps, "probe": cmd_probe, "snapshot": cmd_snapshot,
+                "switch-gap": cmd_switch_gap}
     try:
         from .wlan_native import create_client
         client = create_client()

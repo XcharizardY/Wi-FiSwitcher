@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import re
 import sys
 import threading
 import time
@@ -29,6 +30,9 @@ OPCODE_CURRENT_CONNECTION = 7
 BSS_TYPE_INFRASTRUCTURE = 1
 BSS_TYPE_ANY = 3
 CONNECTION_MODE_PROFILE = 0
+NDIS_OBJECT_TYPE_DEFAULT = 0x80
+DOT11_BSSID_LIST_REVISION_1 = 1
+_MAC_RE = re.compile(r"^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$")
 
 INTERFACE_STATES = {0: "not ready", 1: "connected", 2: "ad hoc", 3: "disconnecting", 4: "disconnected",
                     5: "associating", 6: "discovering", 7: "authenticating"}
@@ -118,6 +122,15 @@ class WLAN_CONNECTION_PARAMETERS(Structure):
                 ("pDesiredBssidList", c_void_p), ("dot11BssType", DWORD), ("dwFlags", DWORD)]
 
 
+class NDIS_OBJECT_HEADER(Structure):
+    _fields_ = [("Type", c_ubyte), ("Revision", c_ubyte), ("Size", c_uint16)]
+
+
+class DOT11_BSSID_LIST(Structure):
+    _fields_ = [("Header", NDIS_OBJECT_HEADER), ("uNumOfEntries", ULONG),
+                ("uTotalNumOfEntries", ULONG), ("BSSIDs", (c_ubyte * 6) * 1)]
+
+
 # pure conversions (unit-tested) -------------------------------------------
 def wstr(units) -> str:
     return bytes(units).decode("utf-16-le", errors="replace").split("\0", 1)[0]
@@ -149,6 +162,47 @@ def channel_and_band(freq_khz: int) -> tuple[str, str]:
     return "", ""
 
 
+def parse_bssid(bssid: str) -> bytes:
+    """Validate a MAC address (aa:bb:cc:dd:ee:ff or dashes) and return its 6 bytes."""
+    normalized = bssid.replace("-", ":") if isinstance(bssid, str) else ""
+    if not _MAC_RE.fullmatch(normalized):
+        raise WlanError(f"invalid BSSID {bssid!r}")
+    return bytes(int(part, 16) for part in normalized.split(":"))
+
+
+def make_bssid_list(bssid: str) -> DOT11_BSSID_LIST:
+    """Build a one-entry DOT11_BSSID_LIST for WlanConnect's pDesiredBssidList."""
+    raw = parse_bssid(bssid)
+    result = DOT11_BSSID_LIST()
+    result.Header.Type = NDIS_OBJECT_TYPE_DEFAULT
+    result.Header.Revision = DOT11_BSSID_LIST_REVISION_1
+    result.Header.Size = sizeof(DOT11_BSSID_LIST)
+    result.uNumOfEntries = 1
+    result.uTotalNumOfEntries = 1
+    for i, value in enumerate(raw):
+        result.BSSIDs[0][i] = value
+    return result
+
+
+def make_connect_parameters(profile: str, bssid: str | None = None) -> tuple[WLAN_CONNECTION_PARAMETERS, list]:
+    """Build WlanConnect parameters (and the objects they point to) for an optional target BSSID."""
+    name = _safe_arg(profile)
+    bss_type = BSS_TYPE_INFRASTRUCTURE if bssid is not None else BSS_TYPE_ANY
+    params = WLAN_CONNECTION_PARAMETERS(CONNECTION_MODE_PROFILE, name, None, None, bss_type, 0)
+    keepalive: list = [params, name]
+    if bssid is not None:
+        bssid_list = make_bssid_list(bssid)
+        keepalive.append(bssid_list)
+        params.pDesiredBssidList = ctypes.cast(ctypes.pointer(bssid_list), c_void_p)
+    return params, keepalive
+
+
+def rate_mbps(kbps: int) -> float | None:
+    """Convert a WLAN association rate from kbps to Mbps; 0 means unknown."""
+    value = int(kbps)
+    return round(value / 1000.0, 1) if value > 0 else None
+
+
 def to_connection(alias: str, attrs: WLAN_CONNECTION_ATTRIBUTES) -> CurrentConnection:
     assoc, sec = attrs.wlanAssociationAttributes, attrs.wlanSecurityAttributes
     return CurrentConnection(
@@ -156,6 +210,7 @@ def to_connection(alias: str, attrs: WLAN_CONNECTION_ATTRIBUTES) -> CurrentConne
         ssid=ssid_text(assoc.dot11Ssid), bssid=mac_text(assoc.dot11Bssid),
         auth=auth_label(sec.dot11AuthAlgorithm), signal=int(assoc.wlanSignalQuality),
         profile=wstr(attrs.strProfileName),
+        rx_rate_mbps=rate_mbps(assoc.ulRxRate), tx_rate_mbps=rate_mbps(assoc.ulTxRate),
     )
 
 
@@ -172,7 +227,9 @@ def to_networks(available, bss_entries) -> list[VisibleNetwork]:
         if net is None:
             continue
         channel, band = channel_and_band(b.ulChCenterFrequency)
-        net.bsses.append(Bss(bssid=mac_text(b.dot11Bssid), signal=int(b.uLinkQuality), channel=channel, band=band))
+        rssi = int(b.lRssi)
+        net.bsses.append(Bss(bssid=mac_text(b.dot11Bssid), signal=int(b.uLinkQuality), channel=channel,
+                             band=band, rssi_dbm=rssi if rssi != 0 else None))
     return list(nets.values())
 
 
@@ -209,6 +266,7 @@ def _items(list_ptr, list_type, item_type):
 # client ------------------------------------------------------------------
 class NativeWlanClient(WlanClient):
     backend = "wlanapi"
+    supports_bssid = True
 
     def __init__(self, ip_check=has_ipv4, sleep=time.sleep):
         super().__init__(runner=self._no_netsh, ip_check=ip_check, sleep=sleep)
@@ -363,9 +421,9 @@ class NativeWlanClient(WlanClient):
             finally:
                 self._api.WlanFreeMemory(avail)
 
-    def _request_connect(self, profile: str, interface: str) -> None:
+    def _request_connect(self, profile: str, interface: str, bssid: str | None = None) -> None:
         _, guid = self._guid(interface)
-        params = WLAN_CONNECTION_PARAMETERS(CONNECTION_MODE_PROFILE, _safe_arg(profile), None, None, BSS_TYPE_ANY, 0)
+        params, keepalive = make_connect_parameters(profile, bssid)
         with self._lock:
             self._check("WlanConnect", self._api.WlanConnect(self._handle, byref(guid), byref(params), None))
 
@@ -381,5 +439,5 @@ def create_client() -> WlanClient:
 
 
 EXPECTED_SIZES = {WLAN_INTERFACE_INFO: 532, WLAN_CONNECTION_ATTRIBUTES: 604, WLAN_AVAILABLE_NETWORK: 628,
-                  WLAN_BSS_ENTRY: 360, WLAN_PROFILE_INFO: 516}
+                  WLAN_BSS_ENTRY: 360, WLAN_PROFILE_INFO: 516, DOT11_BSSID_LIST: 20}
 assert all(sizeof(t) == n for t, n in EXPECTED_SIZES.items()), "WLAN structure layout mismatch"

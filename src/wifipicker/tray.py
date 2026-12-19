@@ -121,6 +121,37 @@ class NetworksDialog(QDialog):
         cfg.allow_list, cfg.deny_list = allow, deny
 
 
+def _rate_text(value) -> str:
+    try:
+        return f"{float(value):g}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def ap_summary(status: dict) -> list[str]:
+    """Describe the connected access point and link rates for the Status window."""
+    parts: list[str] = []
+    if status.get("bssid"):
+        parts.append(f"AP {status['bssid']}")
+    band, channel = status.get("band"), status.get("channel")
+    if band and channel:
+        parts.append(f"{band} ch {channel}")
+    elif band:
+        parts.append(str(band))
+    elif channel:
+        parts.append(f"ch {channel}")
+    if status.get("rssi_dbm") is not None:
+        parts.append(f"{status['rssi_dbm']} dBm")
+    rx, tx = status.get("rx_rate_mbps"), status.get("tx_rate_mbps")
+    if rx is not None and tx is not None:
+        parts.append(f"Link {_rate_text(rx)}/{_rate_text(tx)} Mbps")
+    elif rx is not None:
+        parts.append(f"Link rx {_rate_text(rx)} Mbps")
+    elif tx is not None:
+        parts.append(f"Link tx {_rate_text(tx)} Mbps")
+    return parts
+
+
 class StatusWindow(QDialog):
     """Small non-modal window with live scheduler state; closing only hides it."""
 
@@ -178,10 +209,14 @@ class StatusWindow(QDialog):
                 parts.append(f"Loss {s['loss'] * 100:.0f}%")
             if s.get("captive"):
                 parts.append("Captive portal")
+            ap_parts = ap_summary(s)
+            parts.extend(ap_parts)
             self.detail.setText(" · ".join(parts))
+            self.detail.setToolTip(" · ".join(ap_parts))
         else:
             self.heading.setText({"paused": "Paused", "error": "Wi-Fi error"}.get(state, "Not connected"))
             self.detail.setText("")
+            self.detail.setToolTip("")
         self.note.setText(s.get("note", "") or "")
 
     def update_event(self, event: dict) -> None:

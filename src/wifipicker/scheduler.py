@@ -12,7 +12,8 @@ from .history import History
 from .log import decision_log
 from .probe import ProbeResult, probe
 from .scoring import network_score, recent_score, sample_quality
-from .wlan import CurrentConnection, Profile, VisibleNetwork, WlanError
+from .steering import steer_target
+from .wlan import CurrentConnection, Profile, VisibleNetwork, WlanError, find_bss
 
 log = logging.getLogger("wifipicker.scheduler")
 
@@ -52,6 +53,10 @@ class Scheduler(threading.Thread):
         self._profile_seen: str | None = None
         self._settle_until = 0.0
         self._manual_until = 0.0
+        self._steer_pair: tuple[str, str] | None = None
+        self._steer_streak = 0
+        self._steer_cooldown_until = 0.0
+        self._steer_benched_until: dict[str, float] = {}
 
     # control -------------------------------------------------------------
     def _recover_wlan(self) -> None:
@@ -187,13 +192,90 @@ class Scheduler(threading.Thread):
         key = f"{cur.interface}|{cur.profile}|{cur.bssid}"
         self._pause = self.conditions.pause_reason(self.clock(), key)
 
-    def _connect(self, profile: str, interface: str, timeout: float = 20.0) -> bool:
+    def _connect(self, profile: str, interface: str, timeout: float = 20.0,
+                 bssid: str | None = None) -> bool:
         """Join through one place so app-initiated connections arm the settle window."""
-        ok = self.wlan.connect(profile, interface, timeout=timeout)
+        if bssid is None:
+            ok = self.wlan.connect(profile, interface, timeout=timeout)
+        else:
+            ok = self.wlan.connect(profile, interface, timeout=timeout, bssid=bssid)
         if ok:
             self._profile_seen = profile
             self._settle_until = self.clock() + self.SETTLE_GRACE_S
         return ok
+
+    @staticmethod
+    def _ap_status(cur: CurrentConnection, visible: list[VisibleNetwork] | None = None) -> dict:
+        info: dict = {}
+        if cur.bssid:
+            info["bssid"] = cur.bssid
+        if cur.rx_rate_mbps is not None:
+            info["rx_rate_mbps"] = cur.rx_rate_mbps
+        if cur.tx_rate_mbps is not None:
+            info["tx_rate_mbps"] = cur.tx_rate_mbps
+        if visible is not None:
+            bss = find_bss(cur.bssid, visible)
+            if bss is not None:
+                if bss.band:
+                    info["band"] = bss.band
+                if bss.channel:
+                    info["channel"] = bss.channel
+                if bss.rssi_dbm is not None:
+                    info["rssi_dbm"] = bss.rssi_dbm
+        return info
+
+    def _reset_steer(self) -> None:
+        self._steer_pair = None
+        self._steer_streak = 0
+
+    def _try_steer(self, cur: CurrentConnection, visible: list[VisibleNetwork], iface: str,
+                   now: float, in_grace: bool, status: dict) -> bool:
+        """Reconnect to a stronger access point of the same SSID once it has been stronger in a row."""
+        if not getattr(self.wlan, "supports_bssid", False):
+            self._reset_steer()
+            return False
+        self._steer_benched_until = {bssid: until for bssid, until in self._steer_benched_until.items()
+                                     if until > now}
+        target = steer_target(cur, visible, self.cfg, exclude=self._steer_benched_until)
+        if target is None:
+            self._reset_steer()
+            return False
+        pair = ((cur.bssid or "").strip().lower(), target.bssid)
+        if pair == self._steer_pair:
+            self._steer_streak += 1
+        else:
+            self._steer_pair, self._steer_streak = pair, 1
+        if self._steer_streak < max(1, self.cfg.steer_checks_in_row):
+            return False
+        if now < self._steer_cooldown_until:
+            return False
+        hold = None if self.idle.is_idle() else (self.idle.busy_reason() or "system busy")
+        if hold is None and in_grace:
+            hold = "manual network choice"
+        if hold:
+            status["note"] = f"Stronger access point found, steer held: {hold}"
+            return False
+        self._reset_steer()
+        self._steer_cooldown_until = now + self.cfg.steer_cooldown_s
+        old_signal = cur.signal
+        decision_log.info("steer %s AP %s -> %s (signal %s%% -> %s%%)", cur.profile, cur.bssid,
+                          target.bssid, old_signal, target.signal)
+        ok = self._connect(cur.profile, iface, bssid=target.bssid)
+        after = self.wlan.current(iface) if ok else None
+        if not ok or after is None or not after.connected or after.bssid.lower() != target.bssid:
+            self._steer_benched_until[target.bssid] = now + self.cfg.steer_cooldown_s
+            status["note"] = (f"Could not steer to a stronger access point "
+                              f"(signal {old_signal}% → {target.signal}%)")
+            return False
+        status["note"] = f"Steered to a stronger access point (signal {old_signal}% → {target.signal}%)"
+        for key in ("bssid", "band", "channel", "rssi_dbm", "rx_rate_mbps", "tx_rate_mbps"):
+            status.pop(key, None)
+        status.update(self._ap_status(after, visible))
+        if target.band:
+            status["band"] = target.band
+        if target.channel:
+            status["channel"] = target.channel
+        return True
 
     def _resync_profile_seen(self, interface: str) -> None:
         cur = self.wlan.current(interface)
@@ -320,6 +402,7 @@ class Scheduler(threading.Thread):
                 "latency_ms": result.latency_ms, "loss": result.loss, "captive": result.captive,
                 "note": "Waiting for the connection to settle",
             }
+            status.update(self._ap_status(cur))
             self._next_delay = self.SETTLE_RECHECK_S
             return self._emit(status)
 
@@ -337,8 +420,10 @@ class Scheduler(threading.Thread):
             "quality": round(quality), "score": round(current_score),
             "latency_ms": result.latency_ms, "loss": result.loss, "captive": result.captive,
         }
+        status.update(self._ap_status(cur, visible))
         log.debug("probe %s quality=%.0f score=%.0f %s", cur.profile, quality, current_score, result)
         if not allow_actions:
+            self._reset_steer()
             status.update(state="paused", note="Paused (checked only)")
             return self._emit(status)
 
@@ -349,6 +434,7 @@ class Scheduler(threading.Thread):
         decision = self.engine.evaluate(cur.profile, current_score, candidates, emergency=emergency)
         status["note"] = decision.reason
         moved = False
+        swept = False
         attempt_failed = False
         if decision.switch and decision.target:
             if emergency:
@@ -384,6 +470,7 @@ class Scheduler(threading.Thread):
                     self._resync_profile_seen(iface)
         elif emergency and not block and self._stale_candidates(cur.profile, profiles, iface):
             note, moved = self._sweep(cur.profile, current_score, profiles, iface, emergency=True)
+            swept = True
             if note:
                 status["note"] = note
         elif now - self._last_sweep >= self.cfg.sweep_interval_s and not in_grace and self.idle.is_idle():
@@ -392,8 +479,14 @@ class Scheduler(threading.Thread):
                     status["note"] = f"{status['note']}; idle testing paused: {self._pause}"
             else:
                 note, moved = self._sweep(cur.profile, current_score, profiles, iface)
+                swept = bool(note) or moved
                 if note:
                     status["note"] = note
+
+        if not emergency and not decision.switch and not moved and not swept and not attempt_failed:
+            self._try_steer(cur, visible, iface, now, in_grace, status)
+        else:
+            self._reset_steer()
 
         fast = False
         if emergency and not moved:

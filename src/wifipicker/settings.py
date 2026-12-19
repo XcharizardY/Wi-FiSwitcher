@@ -48,6 +48,11 @@ SECTIONS: list[tuple[str, list[Setting]]] = [
         _setting("stale_after_s", "Retest a network after", "h", scale=1 / 3600),
         _setting("max_tests_per_sweep", "Networks tested per idle round", "networks"),
     ]),
+    ("Access points", [
+        _setting("steer_signal_gap", "Steer to a stronger access point at least this much stronger", "%"),
+        _setting("steer_checks_in_row", "Checks in a row before steering", "checks"),
+        _setting("steer_cooldown_s", "Wait between access point steers", "min", scale=1 / 60),
+    ]),
     ("Data & battery", [
         _setting("battery_pause_pct", "Pause speed tests and idle tests on battery at or below", "%"),
     ]),

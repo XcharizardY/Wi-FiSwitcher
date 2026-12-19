@@ -1,5 +1,5 @@
 from wifipicker.config import Config
-from wifipicker.settings import ALL_SETTINGS, apply_values, display_value
+from wifipicker.settings import ALL_SETTINGS, SECTIONS, apply_values, display_value
 
 
 def test_every_setting_maps_to_config_field():
@@ -42,6 +42,47 @@ def test_battery_pause_setting_is_in_percent_and_clamped():
     assert cfg.battery_pause_pct == 100
     apply_values(cfg, {"battery_pause_pct": -5})
     assert cfg.battery_pause_pct == 0
+
+
+def test_access_point_settings_section_and_scaling():
+    items = dict(SECTIONS)["Access points"]
+    assert [s.field for s in items] == ["steer_signal_gap", "steer_checks_in_row", "steer_cooldown_s"]
+    gap, checks, cooldown = items
+    assert (gap.unit, gap.minimum, gap.maximum) == ("%", 5, 80)
+    assert (checks.unit, checks.minimum, checks.maximum) == ("checks", 1, 10)
+    assert (cooldown.unit, cooldown.minimum, cooldown.maximum) == ("min", 1, 1440)
+    cfg = Config()
+    assert display_value(cfg, gap) == 20 and display_value(cfg, checks) == 2
+    assert display_value(cfg, cooldown) == 10
+    apply_values(cfg, {"steer_signal_gap": 999, "steer_checks_in_row": 0, "steer_cooldown_s": 15})
+    assert cfg.steer_signal_gap == 80 and cfg.steer_checks_in_row == 1 and cfg.steer_cooldown_s == 900
+
+
+def test_settings_dialog_round_trips_access_point_settings(qapp):
+    from wifipicker.settings_dialog import SettingsDialog
+
+    cfg = Config()
+    dialog = SettingsDialog(cfg, "wlanapi")
+    assert dialog.steer_same_ssid.isChecked()
+    assert dialog._inputs["steer_signal_gap"].value() == 20
+    assert dialog._inputs["steer_checks_in_row"].value() == 2
+    assert dialog._inputs["steer_cooldown_s"].value() == 10
+    dialog.steer_same_ssid.setChecked(False)
+    dialog._inputs["steer_signal_gap"].setValue(25)
+    dialog._inputs["steer_checks_in_row"].setValue(3)
+    dialog._inputs["steer_cooldown_s"].setValue(15)
+    dialog.apply(cfg)
+    assert cfg.steer_same_ssid is False and cfg.steer_signal_gap == 25
+    assert cfg.steer_checks_in_row == 3 and cfg.steer_cooldown_s == 900
+    dialog.steer_same_ssid.setChecked(True)
+    dialog._inputs["steer_signal_gap"].setValue(30)
+    dialog._inputs["steer_checks_in_row"].setValue(4)
+    dialog._inputs["steer_cooldown_s"].setValue(20)
+    dialog.restore_defaults()
+    assert dialog.steer_same_ssid.isChecked()
+    assert dialog._inputs["steer_signal_gap"].value() == 20
+    assert dialog._inputs["steer_checks_in_row"].value() == 2
+    assert dialog._inputs["steer_cooldown_s"].value() == 10
 
 
 def test_settings_dialog_round_trips_metered_and_battery_settings(qapp):
