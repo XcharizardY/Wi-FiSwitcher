@@ -20,6 +20,16 @@ def test_missing_or_broken_config_falls_back_to_defaults(tmp_path):
     assert load_config(broken) == Config()
 
 
+def test_utf8_bom_config_is_not_ignored(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_bytes(b"\xef\xbb\xbf" + json.dumps(
+        {"mode": "manual", "paused": True, "notify_switches": False}).encode("utf-8"))
+    cfg = load_config(path)
+    assert cfg.mode == "manual"
+    assert cfg.paused is True
+    assert cfg.notify_switches is False
+
+
 def test_numeric_values_are_clamped(tmp_path):
     cfg = load_config(_write(tmp_path, {
         "probe_interval_s": 0,

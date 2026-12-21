@@ -79,7 +79,9 @@ def app_dir() -> Path:
 def load_config(path: Path) -> Config:
     cfg = Config()
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        # Accept a UTF-8 BOM from Windows editors/PowerShell; otherwise the whole
+        # config would be ignored and the app would silently run with defaults.
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         data = {}
     if not isinstance(data, dict):
