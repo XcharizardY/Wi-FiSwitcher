@@ -1,9 +1,4 @@
-"""Detects metered connections and low battery so optional test traffic can pause.
-
-Windows connection cost comes from WinRT (queried through a short hidden PowerShell
-call) and is cached per connection. Battery state comes from psutil. Anything
-unknown fails open, so the scheduler keeps its normal behavior.
-"""
+"""Detects metered connections and low battery so optional test traffic can pause."""
 from __future__ import annotations
 
 import base64

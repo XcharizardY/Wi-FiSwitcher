@@ -5,6 +5,7 @@ import ctypes
 import logging
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from PyQt6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QHBoxLayou
                              QTableWidgetItem, QVBoxLayout)
 
 from .config import Config, save_config
+from .dashboard import DashboardWindow
 from .settings_dialog import SettingsDialog
 from .wlan import WlanError
 
@@ -82,6 +84,7 @@ class Bridge(QObject):
     status = pyqtSignal(dict)
     warning = pyqtSignal(str)
     switched = pyqtSignal(dict)
+    snapshot = pyqtSignal(dict)
 
 
 class NetworksDialog(QDialog):
@@ -149,6 +152,24 @@ def ap_summary(status: dict) -> list[str]:
         parts.append(f"Link rx {_rate_text(rx)} Mbps")
     elif tx is not None:
         parts.append(f"Link tx {_rate_text(tx)} Mbps")
+    if status.get("width_mhz") is not None:
+        parts.append(f"width {status['width_mhz']} MHz")
+    if status.get("phy"):
+        parts.append(str(status["phy"]))
+    if status.get("max_rate_mbps") is not None:
+        parts.append(f"max theoretical {_rate_text(status['max_rate_mbps'])} Mbps")
+    vendor, model = str(status.get("vendor") or ""), str(status.get("model") or "")
+    if vendor or model:
+        parts.append(" ".join(v for v in (vendor, model) if v))
+    features = status.get("features")
+    if features:
+        parts.append("features " + "/".join(str(f) for f in features))
+    if status.get("channel_utilization") is not None:
+        parts.append(f"advertised channel utilization {status['channel_utilization']}%")
+    if status.get("station_count") is not None:
+        parts.append(f"stations {status['station_count']}")
+    if status.get("bssid_congestion") is not None:
+        parts.append(f"congestion {status['bssid_congestion']} visible BSSIDs")
     return parts
 
 
@@ -230,9 +251,16 @@ class TrayApp(QObject):
     def __init__(self, cfg: Config, cfg_path: Path, scheduler, bridge: Bridge, log_dir: Path):
         super().__init__()
         self.cfg, self.cfg_path, self.scheduler, self.log_dir = cfg, cfg_path, scheduler, log_dir
+        self._config_lock = threading.Lock()
         self._last_status: dict = {}
+        self._last_snapshot: dict = {}
         self._last_event: dict | None = None
-        self.status_window: StatusWindow | None = None
+        self._last_message = ""
+        self._last_recommendation_id = None
+        self._last_recommendation_profile = ""
+        self.status_window: DashboardWindow | StatusWindow | None = None
+        if hasattr(self.scheduler, "on_config_change"):
+            self.scheduler.on_config_change = self.persist_config
         self.tray = QSystemTrayIcon(make_icon("paused" if cfg.paused else "disconnected"))
         self.tray.setToolTip("WifiPicker: starting")
         menu = QMenu()
@@ -258,7 +286,6 @@ class TrayApp(QObject):
         self._undo_timer = QTimer(self)
         self._undo_timer.setSingleShot(True)
         self._undo_timer.timeout.connect(lambda: self.undo_action.setEnabled(False))
-        self._last_message = ""
         logs = QAction("Open log folder", menu)
         logs.triggered.connect(lambda: os.startfile(str(self.log_dir)))  # noqa: S606 - fixed local path
         quit_action = QAction("Quit", menu)
@@ -281,26 +308,120 @@ class TrayApp(QObject):
         bridge.status.connect(self.on_status)
         bridge.warning.connect(self.on_warning)
         bridge.switched.connect(self.on_switched)
-        self.resume_filter = None
-        if sys.platform == "win32":
-            app = QApplication.instance()
-            if app is not None:
-                self.resume_filter = ResumeWatcher(self.scheduler.check_now)
-                app.installNativeEventFilter(self.resume_filter)
+        if hasattr(bridge, "snapshot"):
+            bridge.snapshot.connect(self.on_snapshot)
         self.tray.show()
+
+    def persist_config(self) -> bool:
+        try:
+            with self._config_lock:
+                save_config(self.cfg, self.cfg_path)
+            return True
+        except OSError:
+            log.warning("could not save config", exc_info=True)
+            return False
+
+    def _wire_dashboard(self, dashboard: DashboardWindow) -> None:
+        dashboard.checkRequested.connect(self.scheduler.check_now)
+        dashboard.undoRequested.connect(self.undo)
+        dashboard.confirmRequested.connect(self._confirm_recommendation)
+        dashboard.dismissRequested.connect(self._dismiss_recommendation)
+        dashboard.connectRequested.connect(self._request_connect)
+        dashboard.modeChanged.connect(self._set_mode)
+        dashboard.pinChanged.connect(self._set_pin)
+        dashboard.pauseChanged.connect(self._set_paused_request)
+        dashboard.temporaryPauseRequested.connect(self.request_temporary_pause)
+        dashboard.settingsSaved.connect(self._on_settings_saved)
+        dashboard.networksRequested.connect(self.open_networks)
 
     @pyqtSlot()
     def show_status(self) -> None:
-        """Bring up the live Status window (also called on a second launch)."""
+        """Show the dashboard (also called on a second launch)."""
         if self.status_window is None:
-            self.status_window = StatusWindow(self.scheduler.check_now, self.open_networks, self.open_settings)
-            if self._last_status:
-                self.status_window.update_status(self._last_status)
+            dashboard = DashboardWindow(self.cfg, getattr(self.scheduler.wlan, "backend", "netsh"))
+            self._wire_dashboard(dashboard)
+            self.status_window = dashboard
+            if self._last_snapshot:
+                dashboard.update_snapshot(self._last_snapshot)
+            elif self._last_status:
+                dashboard.update_snapshot({
+                    "status": self._last_status, "mode": self.cfg.mode,
+                    "pinned_network": self.cfg.pinned_network,
+                    "paused": self.cfg.paused, "backend": getattr(self.scheduler.wlan, "backend", "netsh"),
+                })
             if self._last_event is not None:
-                self.status_window.update_event(self._last_event)
-        self.status_window.show()
-        self.status_window.raise_()
-        self.status_window.activateWindow()
+                dashboard.update_event(self._last_event)
+            request_snapshot = getattr(self.scheduler, "request_snapshot", None)
+            if request_snapshot is not None:
+                request_snapshot()
+        else:
+            dashboard = self.status_window
+        show = getattr(dashboard, "show", None)
+        if show is not None:
+            dashboard.show()
+        raise_ = getattr(dashboard, "raise_", None)
+        if raise_ is not None:
+            dashboard.raise_()
+        activate = getattr(dashboard, "activateWindow", None)
+        if activate is not None:
+            activate()
+
+    @pyqtSlot(str)
+    def _confirm_recommendation(self, profile: str = "") -> None:
+        profile = str(profile or self._last_recommendation_profile or "")
+        rec = (self._last_snapshot.get("recommendation") or {}) if self._last_snapshot else {}
+        if not profile and isinstance(rec, dict):
+            profile = str(rec.get("profile") or "")
+        request_confirm = getattr(self.scheduler, "request_confirm", None)
+        if profile and request_confirm is not None:
+            request_confirm(profile)
+
+    @pyqtSlot()
+    def _dismiss_recommendation(self) -> None:
+        request_dismiss = getattr(self.scheduler, "request_dismiss_recommendation", None)
+        if request_dismiss is not None:
+            request_dismiss()
+
+    @pyqtSlot(str, str)
+    def _request_connect(self, profile: str, bssid: str) -> None:
+        request_connect = getattr(self.scheduler, "request_connect", None)
+        if request_connect is None or not profile:
+            return
+        if bssid:
+            request_connect(profile, bssid)
+        else:
+            request_connect(profile)
+
+    @pyqtSlot(str)
+    def _set_mode(self, mode: str) -> None:
+        request = getattr(self.scheduler, "request_set_mode", None)
+        if request is not None:
+            request(mode)
+
+    @pyqtSlot(str)
+    def _set_pin(self, profile: str) -> None:
+        request = getattr(self.scheduler, "request_set_pin", None)
+        if request is not None:
+            request(profile)
+
+    @pyqtSlot(bool)
+    def _set_paused_request(self, paused: bool) -> None:
+        request = getattr(self.scheduler, "request_set_paused", None)
+        if request is not None:
+            request(paused)
+        else:
+            self.set_paused(paused)
+
+    @pyqtSlot(float)
+    def request_temporary_pause(self, seconds: float) -> None:
+        request = getattr(self.scheduler, "request_temporary_pause", None)
+        if request is not None:
+            request(seconds)
+
+    @pyqtSlot()
+    def _on_settings_saved(self) -> None:
+        self.persist_config()
+        self.scheduler.check_now()
 
     @pyqtSlot(dict)
     def on_status(self, s: dict) -> None:
@@ -316,8 +437,42 @@ class TrayApp(QObject):
         self.status_action.setText(line)
         self.note_action.setText(s.get("note", "") if s.get("ssid") else "")
         self.tray.setToolTip(f"WifiPicker\n{line}\n{s.get('note', '')}"[:127])
-        if self.status_window is not None:
+        if isinstance(self.status_window, StatusWindow):
             self.status_window.update_status(s)
+
+    @pyqtSlot(dict)
+    def on_snapshot(self, snapshot: dict) -> None:
+        self._last_snapshot = dict(snapshot or {})
+        update = getattr(self.status_window, "update_snapshot", None)
+        if update is not None:
+            update(self._last_snapshot)
+        self._sync_pause_action(bool(self._last_snapshot.get("paused")))
+        rec = self._last_snapshot.get("recommendation")
+        if isinstance(rec, dict) and rec:
+            rid = rec.get("id")
+            if rid != self._last_recommendation_id:
+                self._last_recommendation_id = rid
+                self._last_recommendation_profile = str(rec.get("profile") or "")
+                self._last_message = "recommendation"
+                target = rec.get("ssid") or rec.get("profile") or "another network"
+                title = ("Confirm emergency switch" if rec.get("emergency")
+                         else "Confirm network switch")
+                reason = str(rec.get("reason") or "")
+                self.tray.showMessage(
+                    title, f"{reason}\nSwitch to {target}? Click here to confirm.",
+                    QSystemTrayIcon.MessageIcon.Question, 15000)
+        else:
+            self._last_recommendation_id = None
+            self._last_recommendation_profile = ""
+
+    def _sync_pause_action(self, paused: bool) -> None:
+        if self.pause_action.isChecked() == paused:
+            return
+        self.pause_action.blockSignals(True)
+        try:
+            self.pause_action.setChecked(paused)
+        finally:
+            self.pause_action.blockSignals(False)
 
     @pyqtSlot(dict)
     def on_switched(self, event: dict) -> None:
@@ -325,7 +480,7 @@ class TrayApp(QObject):
         self.undo_action.setText(f"Undo: go back to {event['from']}")
         self.undo_action.setEnabled(True)
         self._undo_timer.start(int(self.cfg.undo_window_s * 1000))
-        if self.status_window is not None:
+        if hasattr(self.status_window, "update_event"):
             self.status_window.update_event(event)
         if not self.cfg.notify_switches:
             return
@@ -340,6 +495,11 @@ class TrayApp(QObject):
     def on_message_clicked(self) -> None:
         if self._last_message == "switch" and self.undo_action.isEnabled():
             self.undo()
+        elif self._last_message == "recommendation":
+            profile = self._last_recommendation_profile
+            self._last_message = ""
+            if profile:
+                self._confirm_recommendation(profile)
 
     @pyqtSlot()
     def undo(self) -> None:
@@ -352,7 +512,7 @@ class TrayApp(QObject):
         dialog = SettingsDialog(self.cfg, getattr(self.scheduler.wlan, "backend", "netsh"))
         if dialog.exec() == QDialog.DialogCode.Accepted:
             dialog.apply(self.cfg)
-            save_config(self.cfg, self.cfg_path)
+            self.persist_config()
             self.scheduler.check_now()
 
     @pyqtSlot(str)
@@ -363,18 +523,26 @@ class TrayApp(QObject):
 
     @pyqtSlot(bool)
     def set_paused(self, paused: bool) -> None:
-        self.cfg.paused = paused
-        save_config(self.cfg, self.cfg_path)
+        request = getattr(self.scheduler, "request_set_paused", None)
+        if request is not None:
+            request(paused)
+            return
+        self.cfg.paused = bool(paused)
+        self.persist_config()
         self.scheduler.check_now()
 
     @pyqtSlot()
     def open_networks(self) -> None:
         try:
-            profiles = self.scheduler.profiles(refresh=True)
+            request = getattr(self.scheduler, "request_profiles", None)
+            if callable(request):
+                profiles = request(refresh=True)
+            else:
+                profiles = self.scheduler.profiles(refresh=True)
         except WlanError as exc:
             self.tray.showMessage("WifiPicker", f"Could not read saved networks: {exc}")
             return
         dialog = NetworksDialog(profiles, self.cfg)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             dialog.apply(self.cfg)
-            save_config(self.cfg, self.cfg_path)
+            self.persist_config()

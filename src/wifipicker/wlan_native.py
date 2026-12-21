@@ -1,10 +1,4 @@
-"""Windows Native Wifi API (wlanapi.dll) backend.
-
-Returns structured data, so it works the same on every Windows display language.
-Strings are declared as UTF-16 code-unit arrays (not c_wchar) so structure sizes
-match Windows on any platform and the conversion functions can be unit-tested.
-Profile XML is read without WLAN_PROFILE_GET_PLAINTEXT_KEY, so passwords are never read.
-"""
+"""Windows Native Wifi API (wlanapi.dll) backend."""
 from __future__ import annotations
 
 import ctypes
@@ -16,9 +10,10 @@ import time
 import xml.etree.ElementTree as ET
 from ctypes import (POINTER, Structure, byref, c_int32, c_size_t, c_ubyte, c_uint16, c_uint32,
                     c_uint64, c_void_p, c_wchar_p, sizeof)
+from dataclasses import dataclass
 
 from .wlan import (Bss, CurrentConnection, Profile, VisibleNetwork, WlanClient, WlanError, _safe_arg,
-                   has_ipv4)
+                   has_usable_address)
 
 log = logging.getLogger("wifipicker.wlan")
 
@@ -45,6 +40,34 @@ PROFILE_AUTH = {"open": "Open", "shared": "Shared", "wpa": "WPA-Enterprise", "wp
                 "wpa2": "WPA2-Enterprise", "wpa2psk": "WPA2-Personal", "wpa3": "WPA3-Enterprise 192-bit",
                 "wpa3ent192": "WPA3-Enterprise 192-bit", "wpa3ent": "WPA3-Enterprise",
                 "wpa3sae": "WPA3-Personal", "owe": "OWE"}
+
+PHY_LABELS = {
+    1: "FHSS", 2: "DSSS", 3: "IR", 4: "802.11a (OFDM)", 5: "802.11b (HR-DSSS)", 6: "802.11g (ERP)",
+    7: "Wi-Fi 4 (802.11n)", 8: "Wi-Fi 5 (802.11ac)", 9: "802.11ad (DMG)",
+    10: "Wi-Fi 6 (802.11ax)", 11: "Wi-Fi 7 (802.11be)",
+}
+EID_SSID = 0
+EID_BSS_LOAD = 11
+EID_RSN = 48
+EID_MOBILITY_DOMAIN = 54
+EID_FAST_BSS_TRANSITION = 55
+EID_HT_OPERATION = 61
+EID_RM_ENABLED_CAPABILITIES = 70
+EID_EXTENDED_CAPABILITIES = 127
+EID_VHT_OPERATION = 192
+EID_VENDOR_SPECIFIC = 221
+EID_EXTENSION = 255
+EXT_ID_HE_CAPABILITIES = 35
+EXT_ID_HE_OPERATION = 36
+EXT_ID_EHT_OPERATION = 106
+EXT_ID_EHT_CAPABILITIES = 108
+WPS_OUI = b"\x00\x50\xf2"
+WPS_TYPE = 4
+MAX_IE_BLOB = 2324
+BSS_ENTRY_ALIGN = 8
+MAX_BSS_ITEMS = 1024
+MAX_BSS_BUFFER = 16 * 1024 * 1024
+MAX_WLAN_ITEMS = 4096
 
 
 class GUID(Structure):
@@ -131,7 +154,6 @@ class DOT11_BSSID_LIST(Structure):
                 ("uTotalNumOfEntries", ULONG), ("BSSIDs", (c_ubyte * 6) * 1)]
 
 
-# pure conversions (unit-tested) -------------------------------------------
 def wstr(units) -> str:
     return bytes(units).decode("utf-16-le", errors="replace").split("\0", 1)[0]
 
@@ -150,7 +172,10 @@ def auth_label(algorithm: int) -> str:
 
 
 def channel_and_band(freq_khz: int) -> tuple[str, str]:
-    mhz = int(freq_khz) // 1000
+    try:
+        mhz = int(freq_khz) // 1000
+    except (TypeError, ValueError):
+        return "", ""
     if mhz == 2484:
         return "14", "2.4 GHz"
     if 2400 <= mhz < 2500:
@@ -158,7 +183,11 @@ def channel_and_band(freq_khz: int) -> tuple[str, str]:
     if 5150 <= mhz < 5925:
         return str((mhz - 5000) // 5), "5 GHz"
     if 5925 <= mhz <= 7125:
-        return str((mhz - 5950) // 5), "6 GHz"
+        if mhz == 5935:
+            return "2", "6 GHz"
+        if mhz >= 5955:
+            return str((mhz - 5950) // 5), "6 GHz"
+        return "", "6 GHz"
     return "", ""
 
 
@@ -203,6 +232,209 @@ def rate_mbps(kbps: int) -> float | None:
     return round(value / 1000.0, 1) if value > 0 else None
 
 
+@dataclass(frozen=True)
+class ApIeInfo:
+    width_mhz: int | None = None
+    vendor: str = ""
+    model: str = ""
+    features: tuple[str, ...] = ()
+    channel_utilization: int | None = None
+    station_count: int | None = None
+    generation: str = ""
+
+
+def phy_label(phy_type: int) -> str:
+    return PHY_LABELS.get(int(phy_type), "")
+
+
+def iter_ies(blob: bytes):
+    i, n = 0, len(blob)
+    while i + 2 <= n:
+        eid, length = blob[i], blob[i + 1]
+        end = i + 2 + length
+        if end > n:
+            break
+        yield eid, blob[i + 2:end]
+        i = end
+
+
+def _ht_width(payload: bytes) -> int:
+    return 40 if len(payload) >= 2 and (payload[1] & 0x03) in (1, 3) else 20
+
+
+def _vht_width(payload: bytes) -> int | None:
+    if not payload:
+        return None
+    return {0: None, 1: 80, 2: 160, 3: 80}.get(payload[0] & 0x03)
+
+
+def _he_6ghz_width(payload: bytes) -> int | None:
+    if len(payload) < 12 or payload[0] != EXT_ID_HE_OPERATION:
+        return None
+    params = int.from_bytes(payload[1:4], "little")
+    if not params & (1 << 17):
+        return None
+    offset = 7
+    if params & (1 << 14):
+        offset += 3
+    if params & (1 << 15):
+        offset += 1
+    if len(payload) < offset + 5:
+        return None
+    return {0: 20, 1: 40, 2: 80, 3: 160}.get(payload[offset + 1] & 0x03)
+
+
+def _eht_width(payload: bytes) -> int | None:
+    if len(payload) < 3 or payload[0] != EXT_ID_EHT_OPERATION or not payload[1] & 0x01:
+        return None
+    return {0: 20, 1: 40, 2: 80, 3: 160, 4: 320}.get(payload[2] & 0x07)
+
+
+def _clean_text(raw: bytes, limit: int = 64) -> str:
+    text = raw.decode("utf-8", errors="replace")
+    text = "".join(ch for ch in text if ch >= " " and ch != "\x7f").strip()
+    return text[:limit]
+
+
+def _wps_vendor_model(payload: bytes) -> tuple[str, str] | None:
+    if len(payload) < 5 or payload[:3] != WPS_OUI or payload[3] != WPS_TYPE:
+        return None
+    attrs: dict[int, bytes] = {}
+    i = 4
+    while i + 4 <= len(payload):
+        kind = int.from_bytes(payload[i:i + 2], "big")
+        length = int.from_bytes(payload[i + 2:i + 4], "big")
+        value = payload[i + 4:i + 4 + length]
+        if len(value) < length:
+            break
+        attrs.setdefault(kind, value)
+        i += 4 + length
+    vendor = _clean_text(attrs.get(0x1021, b""))
+    name = _clean_text(attrs.get(0x1023, b""))
+    number = _clean_text(attrs.get(0x1024, b""))
+    return vendor, name or number
+
+
+def parse_ies(blob: bytes) -> ApIeInfo:
+    width: int | None = None
+    ht = vht = he = eht = False
+    vendor = model = ""
+    features: list[str] = []
+    utilization: int | None = None
+    stations: int | None = None
+    has_rm = has_mdie = False
+    bss_transition = False
+    for eid, payload in iter_ies(blob):
+        if eid == EID_VENDOR_SPECIFIC:
+            wps = _wps_vendor_model(payload)
+            if wps is not None and not (vendor or model):
+                vendor, model = wps
+        elif eid == EID_EXTENSION and payload:
+            ext = payload[0]
+            if ext in (EXT_ID_HE_CAPABILITIES, EXT_ID_HE_OPERATION):
+                he = True
+            if ext in (EXT_ID_EHT_CAPABILITIES, EXT_ID_EHT_OPERATION):
+                eht = True
+            if ext == EXT_ID_HE_OPERATION:
+                w = _he_6ghz_width(payload)
+                if w is not None:
+                    width = w
+            elif ext == EXT_ID_EHT_OPERATION:
+                w = _eht_width(payload)
+                if w is not None:
+                    width = w
+        elif eid == EID_HT_OPERATION:
+            ht = True
+            width = _ht_width(payload)
+        elif eid == EID_VHT_OPERATION:
+            vht = True
+            w = _vht_width(payload)
+            width = w if w is not None else (width or 20)
+        elif eid == EID_RM_ENABLED_CAPABILITIES:
+            has_rm = True
+        elif eid in (EID_MOBILITY_DOMAIN, EID_FAST_BSS_TRANSITION):
+            has_mdie = True
+        elif eid == EID_EXTENDED_CAPABILITIES and len(payload) >= 3:
+            if payload[2] & 0x08:
+                bss_transition = True
+        elif eid == EID_BSS_LOAD and len(payload) >= 3:
+            stations = int.from_bytes(payload[0:2], "little")
+            utilization = min(100, round(payload[2] * 100 / 255))
+    if has_rm:
+        features.append("802.11k")
+    if bss_transition:
+        features.append("802.11v")
+    if has_mdie:
+        features.append("802.11r")
+    generation = ("Wi-Fi 7 (802.11be)" if eht else "Wi-Fi 6 (802.11ax)" if he
+                  else "Wi-Fi 5 (802.11ac)" if vht else "Wi-Fi 4 (802.11n)" if ht else "")
+    return ApIeInfo(width_mhz=width, vendor=vendor, model=model, features=tuple(features),
+                    channel_utilization=utilization, station_count=stations, generation=generation)
+
+
+def _align_up(value: int, alignment: int) -> int:
+    return ((value + alignment - 1) // alignment) * alignment
+
+
+def read_bss_buffer(list_ptr) -> bytes:
+    try:
+        contents = list_ptr.contents
+        total = int(contents.dwTotalSize)
+        count = bounded_count(contents.dwNumberOfItems, MAX_BSS_ITEMS)
+    except (AttributeError, ValueError, TypeError):
+        return b""
+    if total < WLAN_BSS_LIST.Items.offset or count <= 0:
+        return b""
+    size = min(total, MAX_BSS_BUFFER)
+    try:
+        raw = ctypes.string_at(ctypes.addressof(contents), size)
+    except (OSError, ValueError):
+        return b""
+    count = min(count, max(0, (size - WLAN_BSS_LIST.Items.offset) // sizeof(WLAN_BSS_ENTRY)))
+    header = size.to_bytes(4, "little") + count.to_bytes(4, "little")
+    return header + raw[WLAN_BSS_LIST.Items.offset:]
+
+
+def iter_bss_entries(raw: bytes):
+    if len(raw) < WLAN_BSS_LIST.Items.offset:
+        return
+    total = int.from_bytes(raw[0:4], "little")
+    count = bounded_count(int.from_bytes(raw[4:8], "little"), MAX_BSS_ITEMS)
+    limit = min(len(raw), total if total >= WLAN_BSS_LIST.Items.offset else len(raw))
+    entry_size = sizeof(WLAN_BSS_ENTRY)
+    pos = WLAN_BSS_LIST.Items.offset
+    for _ in range(max(0, count)):
+        if pos + entry_size > limit:
+            break
+        entry = WLAN_BSS_ENTRY.from_buffer_copy(raw[pos:pos + entry_size])
+        ie_offset, ie_size = int(entry.ulIeOffset), int(entry.ulIeSize)
+        ie_start = pos + ie_offset
+        ie_end = ie_start + ie_size
+        ie_ok = (ie_offset >= entry_size and ie_size <= MAX_IE_BLOB
+                 and ie_start <= limit and ie_end <= limit)
+        if ie_ok:
+            ie = raw[ie_start:ie_end] if ie_size else b""
+            step_end = max(ie_end, pos + entry_size)
+        else:
+            ie = b""
+            step_end = pos + entry_size
+        yield entry, ie
+        next_pos = _align_up(step_end, BSS_ENTRY_ALIGN)
+        if next_pos <= pos:
+            break
+        pos = next_pos
+
+
+def rate_set_max_mbps(rate_set) -> float | None:
+    try:
+        length = min(max(int(rate_set.uRateSetLength), 0), 126)
+        rates = [int(v) & 0x7FFF for v in rate_set.usRateSet[:length]]
+        rates = [v for v in rates if v > 0]
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return round(max(rates) * 0.5, 1) if rates else None
+
+
 def to_connection(alias: str, attrs: WLAN_CONNECTION_ATTRIBUTES) -> CurrentConnection:
     assoc, sec = attrs.wlanAssociationAttributes, attrs.wlanSecurityAttributes
     return CurrentConnection(
@@ -222,14 +454,28 @@ def to_networks(available, bss_entries) -> list[VisibleNetwork]:
         if not ssid or int(a.dot11BssType) != BSS_TYPE_INFRASTRUCTURE or ssid in nets:
             continue
         nets[ssid] = VisibleNetwork(ssid=ssid, auth=auth_label(a.dot11DefaultAuthAlgorithm))
-    for b in bss_entries:
+    for item in bss_entries:
+        if isinstance(item, tuple):
+            b, ie_data = item
+        else:
+            b, ie_data = item, b""
         net = nets.get(ssid_text(b.dot11Ssid))
         if net is None:
             continue
         channel, band = channel_and_band(b.ulChCenterFrequency)
         rssi = int(b.lRssi)
-        net.bsses.append(Bss(bssid=mac_text(b.dot11Bssid), signal=int(b.uLinkQuality), channel=channel,
-                             band=band, rssi_dbm=rssi if rssi != 0 else None))
+        info = parse_ies(ie_data)
+        phy = info.generation if info.generation.startswith("Wi-Fi 7") else (
+            phy_label(b.dot11BssPhyType) or info.generation)
+        if phy == "Wi-Fi 6 (802.11ax)" and band == "6 GHz":
+            phy = "Wi-Fi 6E (802.11ax)"
+        net.bsses.append(Bss(
+            bssid=mac_text(b.dot11Bssid), signal=min(max(int(b.uLinkQuality), 0), 100),
+            channel=channel, band=band, rssi_dbm=rssi if rssi != 0 else None,
+            width_mhz=info.width_mhz, phy=phy, max_rate_mbps=rate_set_max_mbps(b.wlanRateSet),
+            vendor=info.vendor, model=info.model, features=info.features,
+            channel_utilization=info.channel_utilization, station_count=info.station_count,
+        ))
     return list(nets.values())
 
 
@@ -258,18 +504,27 @@ def parse_profile_xml(name: str, xml_text: str) -> Profile:
     return Profile(name=name, ssid=ssid, auth=tuple(auths), connection_mode=mode)
 
 
-def _items(list_ptr, list_type, item_type):
-    n = int(list_ptr.contents.dwNumberOfItems)
+def bounded_count(value, limit: int = MAX_WLAN_ITEMS) -> int:
+    try:
+        count = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(count, max(0, int(limit))))
+
+
+def _items(list_ptr, list_type, item_type, limit: int = MAX_WLAN_ITEMS):
+    n = bounded_count(list_ptr.contents.dwNumberOfItems, limit)
     return (item_type * n).from_address(ctypes.addressof(list_ptr.contents) + list_type.Items.offset)
 
 
-# client ------------------------------------------------------------------
 class NativeWlanClient(WlanClient):
     backend = "wlanapi"
     supports_bssid = True
 
-    def __init__(self, ip_check=has_ipv4, sleep=time.sleep):
-        super().__init__(runner=self._no_netsh, ip_check=ip_check, sleep=sleep)
+    def __init__(self, ip_check=has_usable_address, sleep=time.sleep, online_check=None,
+                 monotonic=time.monotonic):
+        super().__init__(runner=self._no_netsh, ip_check=ip_check, sleep=sleep,
+                         online_check=online_check, monotonic=monotonic)
         if sys.platform != "win32":
             raise WlanError("wlanapi is only available on Windows")
         self._api = ctypes.WinDLL("wlanapi.dll")
@@ -345,7 +600,7 @@ class NativeWlanClient(WlanClient):
             self._check("WlanEnumInterfaces", self._api.WlanEnumInterfaces(self._handle, None, byref(lst)))
             try:
                 found = []
-                for info in _items(lst, WLAN_INTERFACE_INFO_LIST, WLAN_INTERFACE_INFO):
+                for info in _items(lst, WLAN_INTERFACE_INFO_LIST, WLAN_INTERFACE_INFO, limit=64):
                     guid = GUID.from_buffer_copy(info.InterfaceGuid)
                     alias = self._alias(guid, wstr(info.strInterfaceDescription))
                     found.append((alias, guid, int(info.isState)))
@@ -409,15 +664,17 @@ class NativeWlanClient(WlanClient):
             avail = POINTER(WLAN_AVAILABLE_NETWORK_LIST)()
             self._check("WlanGetAvailableNetworkList",
                         self._api.WlanGetAvailableNetworkList(self._handle, byref(guid), 0, None, byref(avail)))
-            bss = POINTER(WLAN_BSS_LIST)()
             try:
-                self._check("WlanGetNetworkBssList", self._api.WlanGetNetworkBssList(
-                    self._handle, byref(guid), None, BSS_TYPE_INFRASTRUCTURE, 0, None, byref(bss)))
+                bss = POINTER(WLAN_BSS_LIST)()
                 try:
-                    return to_networks(_items(avail, WLAN_AVAILABLE_NETWORK_LIST, WLAN_AVAILABLE_NETWORK),
-                                       _items(bss, WLAN_BSS_LIST, WLAN_BSS_ENTRY))
+                    self._check("WlanGetNetworkBssList", self._api.WlanGetNetworkBssList(
+                        self._handle, byref(guid), None, BSS_TYPE_INFRASTRUCTURE, 0, None, byref(bss)))
+                    raw_bss = read_bss_buffer(bss)
                 finally:
-                    self._api.WlanFreeMemory(bss)
+                    if bss:
+                        self._api.WlanFreeMemory(bss)
+                return to_networks(_items(avail, WLAN_AVAILABLE_NETWORK_LIST, WLAN_AVAILABLE_NETWORK),
+                                   iter_bss_entries(raw_bss))
             finally:
                 self._api.WlanFreeMemory(avail)
 

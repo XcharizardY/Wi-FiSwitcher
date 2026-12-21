@@ -26,6 +26,9 @@ WELCOME_TEXT = (
     "backend; no notification or undo).\n"
     "• It skips speed tests and idle testing on metered connections or low battery, "
     "while still fixing a dead connection.\n"
+    "• The tray's Status… window has tabs for networks, access points, history, "
+    "diagnostics, and settings, plus Automatic, Confirm, and Manual modes, network "
+    "pinning, and temporary pauses.\n"
     "• After a switch, click the notification or use the tray menu to undo it."
 )
 

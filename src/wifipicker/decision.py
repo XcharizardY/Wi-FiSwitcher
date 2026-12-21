@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from .config import Config
 from .log import decision_log
-from .probe import ProbeResult
+from .probe import ProbeResult, invoke_probe
 from .scoring import recent_score, sample_quality
 from .wlan import Profile, VisibleNetwork, auth_class, is_secure_auth
 
@@ -31,6 +31,8 @@ class SwitchOutcome:
     rolled_back: bool
     reason: str
     new_quality: float | None = None
+    final_profile: str = ""
+    interrupted: bool = False
 
 
 def security_mismatch(profile: Profile, network: VisibleNetwork) -> bool:
@@ -125,33 +127,89 @@ class DecisionEngine:
         return Decision(True, f"Switching to {best.profile.name} ({best.score:.0f} vs {current_score:.0f})", best)
 
 
+def _actual_profile(wlan, interface: str, fallback: str = "") -> str:
+    """Read the network the adapter is really on after a rollback attempt."""
+    try:
+        cur = wlan.current(interface)
+    except Exception:
+        return fallback
+    if cur is not None and getattr(cur, "connected", False) and getattr(cur, "profile", ""):
+        return str(cur.profile)
+    return fallback
+
+
 def switch_and_verify(wlan, interface: str, old_profile: str, target_profile: str, old_score: float,
-                      probe_fn, history, engine: DecisionEngine, connect=None) -> SwitchOutcome:
-    """Connect to the winner, probe it, and roll back if it is worse than the old network."""
+                       probe_fn, history, engine: DecisionEngine, connect=None,
+                      stop_check=None) -> SwitchOutcome:
+    """Connect to the winner, probe it on the same adapter, and roll back if it is worse."""
     connect = connect or wlan.connect
+    stopping = (lambda: bool(stop_check())) if stop_check is not None else (lambda: False)
+
+    def interrupted(reason: str, new_quality: float | None = None, rolled_back: bool = False,
+                    final_profile: str = "") -> SwitchOutcome:
+        decision_log.info("switch %s -> %s interrupted by shutdown; %s", old_profile, target_profile,
+                          "will restore on quit" if final_profile != old_profile else "already on origin")
+        return SwitchOutcome(False, rolled_back, reason, new_quality,
+                             final_profile=final_profile, interrupted=True)
+
     decision_log.info("switch %s -> %s (old score %.0f)", old_profile, target_profile, old_score)
+    if stopping():
+        return interrupted(f"Switch to {target_profile} cancelled; still on {old_profile}",
+                           final_profile=old_profile)
     if not connect(target_profile, interface):
+        if stopping():
+            return interrupted(
+                f"Switch to {target_profile} interrupted; return to {old_profile} deferred to quit cleanup",
+                final_profile=_actual_profile(wlan, interface))
         history.add(target_profile, "", ProbeResult.failed("connect failed"))
         engine.note_failed(target_profile)
         back = connect(old_profile, interface)
+        if not back and stopping():
+            return interrupted(
+                f"Could not join {target_profile}; return to {old_profile} interrupted by shutdown",
+                rolled_back=True, final_profile=_actual_profile(wlan, interface))
         decision_log.warning("could not connect to %s, rollback %s", target_profile, "ok" if back else "FAILED")
         reason = (f"Could not join {target_profile}; back on {old_profile}" if back
                   else f"Could not join {target_profile}; could not return to {old_profile}")
-        return SwitchOutcome(False, True, reason)
+        final = old_profile if back else _actual_profile(wlan, interface)
+        return SwitchOutcome(False, True, reason, final_profile=final)
+    if stopping():
+        return interrupted(
+            f"Switch to {target_profile} interrupted; return to {old_profile} deferred to quit cleanup",
+            final_profile=target_profile)
     cur = wlan.current(interface)
-    result = probe_fn(speed_test=True)
-    history.add(target_profile, cur.bssid if cur else "", result)
+    result = invoke_probe(probe_fn, interface=interface, speed_test=True)
+    if stopping():
+        return interrupted(
+            f"Switch to {target_profile} verification interrupted; return to {old_profile} deferred to quit cleanup",
+            final_profile=_actual_profile(wlan, interface, target_profile))
+    history.add(target_profile, cur.bssid if cur else "", result,
+                signal=cur.signal if cur else None)
     quality = sample_quality(result)
     new_score = recent_score(quality, cur.signal if cur else None)
     if not result.ok or new_score < old_score:
-        back = connect(old_profile, interface)
-        engine.note_failed(target_profile)
         detail = (f"{target_profile} failed its test ({result.error or 'unreachable'})"
                   if not result.ok else f"{target_profile} was worse ({new_score:.0f})")
+        if stopping():
+            return interrupted(
+                f"{detail}; return to {old_profile} deferred to quit cleanup",
+                new_score, final_profile=_actual_profile(wlan, interface, target_profile))
+        back = connect(old_profile, interface)
+        if not back and stopping():
+            return interrupted(
+                f"{detail}; return to {old_profile} interrupted by shutdown",
+                new_score, rolled_back=True, final_profile=_actual_profile(wlan, interface))
+        engine.note_failed(target_profile)
         decision_log.warning("%s, rollback %s", detail, "ok" if back else "FAILED")
         reason = (f"{detail}; back on {old_profile}" if back
                   else f"{detail}; could not return to {old_profile}")
-        return SwitchOutcome(False, True, reason, new_score)
+        final = old_profile if back else _actual_profile(wlan, interface)
+        return SwitchOutcome(False, True, reason, new_score, final_profile=final)
+    if stopping():
+        return interrupted(
+            f"Switch to {target_profile} completed during shutdown; return to {old_profile} deferred to quit cleanup",
+            new_score, final_profile=target_profile)
     engine.note_switch()
     decision_log.info("switched to %s, quality %.0f", target_profile, new_score)
-    return SwitchOutcome(True, False, f"Switched to {target_profile} (quality {new_score:.0f})", new_score)
+    return SwitchOutcome(True, False, f"Switched to {target_profile} (quality {new_score:.0f})",
+                         new_score, final_profile=target_profile)

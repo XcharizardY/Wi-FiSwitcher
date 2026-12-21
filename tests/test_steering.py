@@ -91,3 +91,57 @@ def test_excluded_targets_are_skipped_case_insensitively():
     assert steer_target(_current(signal=40), visible, Config()).bssid == "bb"
     assert steer_target(_current(signal=40), visible, Config(), exclude=["BB"]).bssid == "cc"
     assert steer_target(_current(signal=40), visible, Config(), exclude=["bb", "CC"]) is None
+
+
+def test_measured_quality_skips_failed_and_worse_than_current_aps():
+    visible = [_net("Home", Bss("aa", 50), Bss("bb", 95), Bss("cc", 90), Bss("dd", 75))]
+    quality = {"aa": 60.0, "bb": 0.0, "cc": 20.0, "dd": 70.0}
+    target = steer_target(_current(signal=50), visible, Config(), bss_quality=quality)
+    assert target.bssid == "dd"
+    assert target.quality == 70.0
+    assert target.evidence == "measured quality 70 vs 60"
+
+    quality = {"aa": 60.0, "bb": 95.0, "cc": 80.0, "dd": 70.0}
+    target = steer_target(_current(signal=50), visible, Config(), bss_quality=quality,
+                          failed=["BB"])
+    assert target.bssid == "cc" and target.quality == 80.0
+
+    quality = {"aa": 70.0, "bb": 60.0, "cc": 80.0, "dd": 65.0}
+    target = steer_target(_current(signal=50), visible, Config(), bss_quality=quality)
+    assert target.bssid == "cc" and target.quality == 80.0
+
+
+def test_measured_quality_beats_stronger_unmeasured_signal():
+    visible = [_net("Home", Bss("aa", 40), Bss("bb", 95), Bss("cc", 70))]
+    target = steer_target(_current(signal=40), visible, Config(),
+                          bss_quality={"cc": 85.0})
+    assert target.bssid == "cc"
+    assert target.evidence == "measured quality 85"
+
+    visible = [_net("Home", Bss("aa", 40), Bss("bb", 95), Bss("cc", 70))]
+    target = steer_target(_current(signal=40), visible, Config(), bss_quality={"cc": 12.0})
+    assert target.bssid == "cc" and target.quality == 12.0
+
+
+def test_advertised_utilization_and_station_count_break_ties():
+    visible = [_net("Home",
+                    Bss("aa", 30, "36", "5 GHz"),
+                    Bss("bb", 95, "36", "5 GHz", channel_utilization=85, station_count=2),
+                    Bss("cc", 80, "36", "5 GHz", channel_utilization=15, station_count=40),
+                    Bss("dd", 75, "36", "5 GHz", channel_utilization=15, station_count=5))]
+    quality = {"aa": 40.0, "bb": 50.0, "cc": 50.0, "dd": 50.0}
+    target = steer_target(_current(signal=30), visible, Config(), bss_quality=quality)
+    assert target.bssid == "dd"
+    assert target.utilization == 15 and target.station_count == 5
+    assert target.evidence == ("measured quality 50 vs 40; advertised utilization 15%; "
+                               "stations 5")
+
+    visible[0].bsses.pop()
+    target = steer_target(_current(signal=30), visible, Config(), bss_quality=quality)
+    assert target.bssid == "cc" and target.utilization == 15 and target.station_count == 40
+
+    bb = Bss("bb", 95, "36", "5 GHz", channel_utilization=90)
+    cc = Bss("cc", 70, "36", "5 GHz", channel_utilization=10)
+    target = steer_target(_current(signal=30), [_net("Home", Bss("aa", 30, "36", "5 GHz"), bb, cc)],
+                          Config())
+    assert target.bssid == "cc" and target.evidence == "advertised utilization 10%"

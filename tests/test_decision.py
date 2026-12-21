@@ -229,3 +229,124 @@ def test_switch_and_verify_uses_injected_connect():
     good = lambda speed_test=False: ProbeResult(0, True, 20, 1, 0, 100, False)  # noqa: E731
     out = switch_and_verify(wlan, "Wi-Fi", "Home", "Office", 30, good, history, e, connect=connect)
     assert out.switched and calls == ["Office"] and wlan.on == "Office"
+
+
+def test_switch_and_verify_reports_actual_final_profile_after_rollback():
+    e, _ = engine()
+    good = lambda speed_test=False: ProbeResult(0, True, 20, 1, 0, 100, False)  # noqa: E731
+    bad = lambda speed_test=False: ProbeResult(0, True, 290, 50, 0.4, 1, False)  # noqa: E731
+    wlan = FakeWlan()
+    out = switch_and_verify(wlan, "Wi-Fi", "Home", "Office", 30, good, History(":memory:"), e)
+    assert out.switched and not out.rolled_back and out.final_profile == "Office"
+
+    wlan = FakeWlan()
+    out = switch_and_verify(wlan, "Wi-Fi", "Home", "Office", 50, bad, History(":memory:"), e)
+    assert out.rolled_back and not out.switched and out.final_profile == "Home"
+
+    # Rollback attempted but failed: the adapter is still on the target network.
+    wlan = FakeWlan(fail={"Home"})
+    out = switch_and_verify(wlan, "Wi-Fi", "Home", "Office", 50, bad, History(":memory:"), e)
+    assert out.rolled_back and not out.switched and wlan.on == "Office"
+    assert out.final_profile == "Office" and "could not return to Home" in out.reason
+
+    class DisconnectedAfterFailure(FakeWlan):
+        def connect(self, profile, interface, timeout=20.0):
+            self.calls.append(profile)
+            return False
+
+        def current(self, interface=None):
+            return CurrentConnection("Wi-Fi", "disconnected")
+
+    wlan = DisconnectedAfterFailure()
+    out = switch_and_verify(wlan, "Wi-Fi", "Home", "Office", 50, None, History(":memory:"), e)
+    assert out.rolled_back and not out.switched and out.final_profile == ""
+    assert wlan.calls == ["Office", "Home"]
+
+
+def test_switch_and_verify_probes_bound_interface_and_records_signal():
+    e, _ = engine()
+    wlan, history, calls = FakeWlan(), History(":memory:"), []
+
+    def bound_probe(interface=None, speed_test=False):
+        calls.append((interface, speed_test))
+        return ProbeResult(0, True, 20, 1, 0, 100, False)
+
+    out = switch_and_verify(wlan, "Wi-Fi 2", "Home", "Office", 30, bound_probe, history, e)
+    assert out.switched and out.final_profile == "Office"
+    assert calls == [("Wi-Fi 2", True)]
+    rows = history.recent_results()
+    assert rows[0]["network"] == "Office" and rows[0]["signal"] == 80
+
+
+def test_switch_and_verify_shutdown_during_connect_skips_failure_and_rollback():
+    e, _ = engine()
+    make_bad(e)
+
+    class StopConnect(FakeWlan):
+        def __init__(self):
+            super().__init__()
+            self.stopped = False
+
+        def connect(self, profile, interface, timeout=20.0):
+            self.calls.append(profile)
+            if profile == "Office":
+                self.stopped = True
+                return False
+            self.on = profile
+            return True
+
+    wlan, history = StopConnect(), History(":memory:")
+    out = switch_and_verify(
+        wlan, "Wi-Fi", "Home", "Office", 50, None, history, e,
+        stop_check=lambda: wlan.stopped)
+    assert out.interrupted and not out.switched and not out.rolled_back
+    assert wlan.calls == ["Office"] and wlan.on == "Home"
+    assert history.recent("Office") == []
+    assert e._failed_until == {} and e.last_switch is None and e.bad_streak == 3
+
+
+def test_switch_and_verify_shutdown_during_verification_skips_history_and_bench():
+    e, _ = engine()
+    wlan, history = FakeWlan(), History(":memory:")
+    stopped = False
+    good = lambda speed_test=False: ProbeResult(0, True, 20, 1, 0, 100, False)  # noqa: E731
+
+    def probe(interface=None, speed_test=False):
+        nonlocal stopped
+        stopped = True
+        return good(speed_test=speed_test)
+
+    out = switch_and_verify(
+        wlan, "Wi-Fi", "Home", "Office", 30, probe, history, e,
+        stop_check=lambda: stopped)
+    assert out.interrupted and not out.switched and out.final_profile == "Office"
+    assert wlan.on == "Office" and wlan.calls == ["Office"]
+    assert history.recent_results() == []
+    assert e._failed_until == {} and e.last_switch is None and e.bad_streak == 0
+
+
+def test_switch_and_verify_shutdown_during_rollback_marks_interrupted():
+    e, _ = engine()
+
+    class RollbackStop(FakeWlan):
+        def __init__(self):
+            super().__init__()
+            self.stopped = False
+
+        def connect(self, profile, interface, timeout=20.0):
+            self.calls.append(profile)
+            if profile == "Office":
+                self.on = "Office"
+                return True
+            self.stopped = True
+            return False
+
+    wlan, history = RollbackStop(), History(":memory:")
+    failed = lambda speed_test=False: ProbeResult.failed("no endpoint reachable")  # noqa: E731
+    out = switch_and_verify(
+        wlan, "Wi-Fi", "Home", "Office", 50, failed, history, e,
+        stop_check=lambda: wlan.stopped)
+    assert out.interrupted and out.rolled_back and not out.switched
+    assert out.final_profile == "Office" and wlan.calls == ["Office", "Home"]
+    assert len(history.recent("Office")) == 1 and not history.recent("Office")[0].ok
+    assert e._failed_until == {} and e.last_switch is None

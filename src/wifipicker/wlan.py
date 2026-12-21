@@ -1,17 +1,16 @@
-"""Windows Wi-Fi access through netsh (fallback backend; see wlan_native for the default).
-
-Every call uses an argument list (never a shell string) and a timeout.
-SSIDs, profile names and netsh output are treated as untrusted input.
-Wi-Fi passwords are never requested (no ``key=clear``).
-"""
+"""Windows Wi-Fi access through netsh (fallback backend; see wlan_native for the default)."""
 from __future__ import annotations
 
+import inspect
 import re
 import socket
 import subprocess
 import time
 from dataclasses import dataclass, field
 from typing import Callable
+
+from .probe import (ProbeTarget, interface_addresses, interface_online, open_connection,
+                    resolve_target, usable_address)
 
 NETSH_TIMEOUT_S = 10
 _KV = re.compile(r"^\s*([^:]+?)\s*:\s?(.*?)\s*$")
@@ -59,6 +58,14 @@ class Bss:
     channel: str = ""
     band: str = ""
     rssi_dbm: int | None = None
+    width_mhz: int | None = None
+    phy: str = ""
+    max_rate_mbps: float | None = None
+    vendor: str = ""
+    model: str = ""
+    features: tuple[str, ...] = ()
+    channel_utilization: int | None = None
+    station_count: int | None = None
 
 
 @dataclass
@@ -93,12 +100,12 @@ class CurrentConnection:
 
 def find_bss(bssid: str, visible: list[VisibleNetwork]) -> Bss | None:
     """Return the visible access point with this BSSID (case-insensitive), or None."""
-    wanted = (bssid or "").lower()
+    wanted = (bssid or "").strip().lower()
     if not wanted:
         return None
     for net in visible:
         for bss in net.bsses:
-            if bss.bssid.lower() == wanted:
+            if (bss.bssid or "").strip().lower() == wanted:
                 return bss
     return None
 
@@ -216,13 +223,42 @@ def parse_profile_detail(name: str, text: str) -> Profile:
     return Profile(name=name, ssid=ssid, auth=tuple(auths), connection_mode=mode)
 
 
-def has_ipv4(interface: str) -> bool:
-    import psutil
+_usable_address = usable_address
 
-    for addr in psutil.net_if_addrs().get(interface, []):
-        if addr.family == socket.AF_INET and not addr.address.startswith("169.254."):
-            return True
-    return False
+
+def has_usable_address(interface: str) -> bool:
+    ipv4, ipv6 = interface_addresses(interface)
+    return bool(ipv4 or ipv6)
+
+
+def has_ipv4(interface: str) -> bool:
+    return bool(interface_addresses(interface)[0])
+
+
+def internet_reachable(host: str = "1.1.1.1", port: int = 443, timeout: float = 1.0,
+                       interface: str | None = None) -> bool:
+    """Short TCP reachability check, optionally bound to one adapter."""
+    if interface and host == "1.1.1.1" and port == 443:
+        return interface_online(interface, timeout)
+    if not interface:
+        # Preserve the lightweight unbound path for callers with no adapter context.
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                return True
+        except OSError:
+            return False
+    target = resolve_target(interface)
+    try:
+        sock = open_connection(host, port, timeout, target)
+    except OSError:
+        return False
+    try:
+        return True
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
 
 
 class WlanClient:
@@ -230,10 +266,18 @@ class WlanClient:
     supports_bssid = False
 
     def __init__(self, runner: Callable[[list[str]], str] = run_netsh,
-                 ip_check: Callable[[str], bool] = has_ipv4, sleep=time.sleep):
+                 ip_check: Callable[[str], bool] = has_usable_address, sleep=time.sleep,
+                 online_check: Callable[[], bool] | None = None, monotonic=time.monotonic):
         self._run = runner
         self._ip_check = ip_check
         self._sleep = sleep
+        self._online_check = online_check or (lambda iface: internet_reachable(interface=iface))
+        self._monotonic = monotonic
+        self._stop_check: Callable[[], bool] | None = None
+
+    def bind_stop_checker(self, check: Callable[[], bool] | None) -> None:
+        """Allow the owner to abort long connection waits during shutdown."""
+        self._stop_check = check
 
     @staticmethod
     def _iface_arg(interface: str | None) -> list[str]:
@@ -277,20 +321,49 @@ class WlanClient:
         # netsh cannot target a single access point, so bssid is ignored here.
         self._run(["connect", f"name={_safe_arg(profile)}", *self._iface_arg(interface)])
 
+    def _connection_ready(self, interface: str, profile: str) -> bool:
+        try:
+            cur = self.current(interface)
+        except WlanError:
+            return False
+        if not cur or not cur.connected or cur.profile != profile:
+            return False
+        try:
+            if not self._ip_check(interface):
+                return False
+        except Exception:
+            return False
+        try:
+            try:
+                params = list(inspect.signature(self._online_check).parameters.values())
+                accepts_interface = any(
+                    p.name == "interface" or p.kind == inspect.Parameter.VAR_KEYWORD
+                    or (p.kind in (inspect.Parameter.POSITIONAL_ONLY,
+                                   inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                        and p.default is inspect.Parameter.empty)
+                    for p in params)
+            except (TypeError, ValueError):
+                accepts_interface = True
+            online = self._online_check(interface) if accepts_interface else self._online_check()
+            return bool(online)
+        except Exception:
+            return False
+
     def connect(self, profile: str, interface: str, timeout: float = 20.0,
                 bssid: str | None = None) -> bool:
-        """Connect to a saved profile and wait until it has an IPv4 address."""
         try:
             self._request_connect(profile, interface, bssid)
         except WlanError:
             return False
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            try:
-                cur = self.current(interface)
-            except WlanError:
-                cur = None
-            if cur and cur.connected and cur.profile == profile and self._ip_check(interface):
+        deadline = self._monotonic() + timeout
+        while self._monotonic() < deadline:
+            if self._stop_check is not None:
+                try:
+                    if self._stop_check():
+                        return False
+                except Exception:
+                    pass
+            if self._connection_ready(interface, profile):
                 return True
             self._sleep(0.5)
         return False

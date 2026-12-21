@@ -20,19 +20,23 @@ to run the tests and build `dist\WifiPicker.exe` and `dist\wifipicker-cli.exe`.
 ## Project layout
 
 - `src/wifipicker/wlan.py`, `wlan_native.py` — Wi-Fi backends (native WLAN API plus netsh fallback).
-- `src/wifipicker/scheduler.py` — probe loop, emergency/idle switching, manual grace, metered/battery pausing, access-point steering.
-- `src/wifipicker/decision.py`, `scoring.py`, `history.py` — switching rules, quality scores, and network memory.
+- `src/wifipicker/scheduler.py` — probe loop, operating modes, pinning/pausing, emergency/idle switching, manual grace, access-point steering, and dashboard snapshots.
+- `src/wifipicker/decision.py`, `scoring.py`, `history.py` — switching rules, quality scores, and local history.
 - `src/wifipicker/conditions.py`, `idle.py` — metered/battery checks and idle/call/VPN detection.
 - `src/wifipicker/probe.py` — TCP latency/loss, captive-portal check, optional speed test.
-- `src/wifipicker/tray.py`, `settings.py`, `settings_dialog.py`, `onboarding.py`, `single_instance.py` — PyQt6 UI and lifecycle.
+- `src/wifipicker/tray.py`, `dashboard.py`, `settings.py`, `settings_dialog.py`, `onboarding.py`, `single_instance.py` — PyQt6 UI and lifecycle.
+- `src/wifipicker/diagnostics.py` — local diagnostic report building.
 - `src/wifipicker/cli.py` — diagnostic commands.
 - `tests/` — unit tests; no real Wi-Fi changes are needed to run them.
 
 ## Guidelines
 
-- Keep Wi-Fi calls on the scheduler thread; the UI communicates through tray actions, signals, and the single-instance channel.
+- Keep Wi-Fi calls on the scheduler thread; the UI communicates through tray actions, signals, the scheduler command API/snapshots, and the single-instance channel.
 - Never read or store Wi-Fi passwords; only use profiles already saved in Windows.
-- Treat SSIDs, profile names, and netsh output as untrusted input.
+- Treat SSIDs, profile names, BSSIDs, and netsh output as untrusted input.
+- Never put profile XML, passwords, or keys in diagnostics; redact identifiers by default.
+- Keep build outputs (`build/`, `dist/`, generated `*.spec` files, executables), caches, logs, and
+  local databases out of commits and source archives; `build.ps1` and CI regenerate them.
 - Add or update tests for behavior changes and run the full suite before opening a pull request.
 - Update `README.md` when behavior, settings, or the manual verification checklist changes.
 - Keep commits focused (`feat: ...`, `fix: ...`, `test: ...`, `docs: ...`).

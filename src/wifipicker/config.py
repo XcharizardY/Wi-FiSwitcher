@@ -7,6 +7,8 @@ import os
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
+MODES = ("automatic", "confirm", "manual")
+
 # Single source of truth for numeric bounds (in config units). The Settings dialog
 # displays these after scaling, and load_config clamps hand-edited values to them.
 CONFIG_LIMITS: dict[str, tuple[float, float]] = {
@@ -63,6 +65,8 @@ class Config:
     steer_checks_in_row: int = 2
     steer_cooldown_s: int = 600
     undo_window_s: int = 300
+    mode: str = "automatic"
+    pinned_network: str = ""
 
 
 def app_dir() -> Path:
@@ -96,10 +100,18 @@ def load_config(path: Path) -> Config:
         elif isinstance(default, list) and isinstance(value, list) and \
                 all(isinstance(v, str) for v in value):
             setattr(cfg, f.name, list(value))
+        elif isinstance(default, str) and isinstance(value, str):
+            if f.name == "mode":
+                if value in MODES:
+                    setattr(cfg, f.name, value)
+            elif f.name == "pinned_network":
+                if len(value) <= 256 and all(ord(c) >= 32 for c in value):
+                    setattr(cfg, f.name, value)
     return cfg
 
 
 def save_config(cfg: Config, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(asdict(cfg), indent=2), encoding="utf-8")
     tmp.replace(path)

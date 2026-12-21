@@ -99,3 +99,76 @@ def test_settings_dialog_round_trips_metered_and_battery_settings(qapp):
     dialog.restore_defaults()
     assert dialog.avoid_metered.isChecked()
     assert dialog._inputs["battery_pause_pct"].value() == 20
+
+
+def test_settings_panel_applies_and_restores_all_fields_with_accessibility(qapp, monkeypatch):
+    from PyQt6.QtWidgets import QLabel
+
+    from wifipicker import autostart as autostart_module
+    from wifipicker.settings_dialog import SettingsPanel
+
+    calls = []
+    monkeypatch.setattr(autostart_module, "is_enabled", lambda: True)
+    monkeypatch.setattr(autostart_module, "supported", lambda: True)
+    monkeypatch.setattr(autostart_module, "set_enabled", lambda enabled: calls.append(enabled))
+
+    cfg = Config()
+    panel = SettingsPanel(cfg, "wlanapi")
+    labels = [label.text() for label in panel.findChildren(QLabel)]
+    assert "Wi-Fi access: Windows Native Wifi API" in labels
+    assert panel.autostart.isEnabled() and panel.autostart.isChecked()
+    assert panel.avoid_metered.isChecked() and panel.steer_same_ssid.isChecked()
+    assert panel.notify.isChecked() and panel.undo_window.value() == cfg.undo_window_s
+    assert all(spin.accessibleName() for spin in panel._inputs.values())
+    assert panel.avoid_metered.accessibleName() and panel.steer_same_ssid.accessibleName()
+    assert panel.notify.accessibleName() and panel.undo_window.accessibleName()
+    assert panel.autostart.accessibleName()
+    assert panel.avoid_metered.toolTip() and panel.steer_same_ssid.toolTip()
+    assert panel._inputs["probe_interval_s"].accessibleName() == "Check connection every"
+
+    panel.avoid_metered.setChecked(False)
+    panel.steer_same_ssid.setChecked(False)
+    panel.notify.setChecked(False)
+    panel.undo_window.setValue(15)
+    panel._inputs["probe_interval_s"].setValue(45)
+    panel.autostart.setChecked(False)
+    assert cfg.avoid_metered_data is True and cfg.notify_switches is True
+    panel.apply(cfg)
+    assert cfg.avoid_metered_data is False and cfg.steer_same_ssid is False
+    assert cfg.notify_switches is False and cfg.undo_window_s == 15
+    assert cfg.probe_interval_s == 45
+    assert calls == [False]
+
+    defaults = Config()
+    panel.restore_defaults()
+    assert panel._inputs["probe_interval_s"].value() == defaults.probe_interval_s
+    assert panel.avoid_metered.isChecked() == defaults.avoid_metered_data
+    assert panel.steer_same_ssid.isChecked() == defaults.steer_same_ssid
+    assert panel.notify.isChecked() == defaults.notify_switches
+    assert panel.undo_window.value() == defaults.undo_window_s
+    assert panel.autostart.isChecked() is False
+    panel.apply(cfg)
+    assert cfg.probe_interval_s == defaults.probe_interval_s
+    assert cfg.notify_switches == defaults.notify_switches
+
+
+def test_settings_panel_disables_autostart_when_unsupported_and_notes_fallback(
+        qapp, monkeypatch):
+    from PyQt6.QtWidgets import QLabel
+
+    from wifipicker import autostart as autostart_module
+    from wifipicker.settings_dialog import SettingsPanel
+
+    calls = []
+    monkeypatch.setattr(autostart_module, "is_enabled", lambda: False)
+    monkeypatch.setattr(autostart_module, "supported", lambda: False)
+    monkeypatch.setattr(autostart_module, "set_enabled", lambda enabled: calls.append(enabled))
+    panel = SettingsPanel(Config(), "netsh")
+    assert panel.autostart.isEnabled() is False
+    assert panel.autostart.isChecked() is False
+    assert panel.autostart.toolTip() == "Available in the built WifiPicker.exe"
+    assert "Wi-Fi access: netsh (fallback)" in [label.text()
+                                                for label in panel.findChildren(QLabel)]
+    panel.autostart.setChecked(True)
+    panel.apply(Config())
+    assert calls == []

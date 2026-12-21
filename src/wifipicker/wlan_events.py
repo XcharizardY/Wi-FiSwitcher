@@ -1,8 +1,4 @@
-"""Windows WLAN notifications used to wake the scheduler on connect/disconnect/roam.
-
-Uses its own wlanapi handle so backend recovery never affects notifications.
-Any failure just disables notifications; the scheduler timer still works.
-"""
+"""Windows WLAN notifications used to wake the scheduler on connect/disconnect/roam."""
 from __future__ import annotations
 
 import ctypes

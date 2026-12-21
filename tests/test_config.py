@@ -3,7 +3,7 @@ from dataclasses import fields
 
 import pytest
 
-from wifipicker.config import CONFIG_LIMITS, Config, load_config
+from wifipicker.config import CONFIG_LIMITS, MODES, Config, load_config, save_config
 from wifipicker.settings import ALL_SETTINGS, display_value
 
 
@@ -108,3 +108,28 @@ def test_settings_ranges_match_config_limits():
         assert s.minimum / s.scale == pytest.approx(low), s.field
         assert s.maximum / s.scale == pytest.approx(high), s.field
         assert s.minimum <= display_value(Config(), s) <= s.maximum, s.field
+
+
+def test_mode_and_pinned_network_are_validated(tmp_path):
+    defaults = Config()
+    assert defaults.mode == "automatic" and defaults.pinned_network == ""
+    assert MODES == ("automatic", "confirm", "manual")
+    for mode in MODES:
+        assert load_config(_write(tmp_path, {"mode": mode})).mode == mode
+    assert load_config(_write(tmp_path, {"mode": "turbo"})).mode == "automatic"
+    assert load_config(_write(tmp_path, {"mode": 2})).mode == "automatic"
+    assert load_config(_write(tmp_path, {"pinned_network": "Home"})).pinned_network == "Home"
+    assert load_config(_write(tmp_path, {"pinned_network": "x" * 256})).pinned_network == "x" * 256
+    assert load_config(_write(tmp_path, {"pinned_network": "x" * 257})).pinned_network == ""
+    assert load_config(_write(tmp_path, {"pinned_network": "Home\nEvil"})).pinned_network == ""
+    assert load_config(_write(tmp_path, {"pinned_network": ["Home"]})).pinned_network == ""
+
+
+def test_mode_and_pin_round_trip_through_save_config(tmp_path):
+    path = tmp_path / "nested" / "config.json"
+    path.parent.mkdir()
+    cfg = Config(mode="confirm", pinned_network="Home", paused=True)
+    save_config(cfg, path)
+    loaded = load_config(path)
+    assert loaded.mode == "confirm" and loaded.pinned_network == "Home"
+    assert loaded.paused is True
