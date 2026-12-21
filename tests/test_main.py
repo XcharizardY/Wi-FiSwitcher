@@ -272,10 +272,15 @@ def test_main_installs_single_resume_watcher_and_cleans_up_in_order(tmp_path, mo
         def __init__(self, argv):
             events.append("app.init")
             self.filters = []
+            self.window_icon = None
             app_holder["app"] = self
 
         def setQuitOnLastWindowClosed(self, value):
             events.append("app.setQuitOnLastWindowClosed")
+
+        def setWindowIcon(self, icon):
+            events.append("app.setWindowIcon")
+            self.window_icon = icon
 
         def installNativeEventFilter(self, native_filter):
             self.filters.append(native_filter)
@@ -301,7 +306,9 @@ def test_main_installs_single_resume_watcher_and_cleans_up_in_order(tmp_path, mo
         def show_status(self):
             pass
 
+    fake_app_icon = object()
     monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(main_module, "app_icon", lambda: fake_app_icon)
     monkeypatch.setattr(main_module, "app_dir", lambda: tmp_path)
     monkeypatch.setattr(main_module, "setup_logging", lambda base: events.append("logging"))
     monkeypatch.setattr(main_module, "first_run_pending", lambda base: False)
@@ -328,7 +335,9 @@ def test_main_installs_single_resume_watcher_and_cleans_up_in_order(tmp_path, mo
     assert main_module.main() == 0
     app = app_holder["app"]
     assert app.filters == [fake_resume]
+    assert app.window_icon is fake_app_icon
     assert events.count("resume.init") == 1
+    assert events.index("app.init") < events.index("app.setWindowIcon") < events.index("tray.init")
     assert events.index("app.install_filter") < events.index("scheduler.start") < events.index("app.exec")
     assert events.index("app.exec") < events.index("scheduler.stop") < events.index("wlan.close")
     assert events.index("wlan.close") < events.index("history.close") < events.index("app.remove_filter")

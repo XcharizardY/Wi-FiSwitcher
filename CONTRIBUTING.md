@@ -26,6 +26,8 @@ to run the tests and build `dist\WifiPicker.exe` and `dist\wifipicker-cli.exe`.
 - `src/wifipicker/probe.py` — TCP latency/loss, captive-portal check, optional speed test.
 - `src/wifipicker/tray.py`, `dashboard.py`, `settings.py`, `settings_dialog.py`, `onboarding.py`, `single_instance.py` — PyQt6 UI and lifecycle.
 - `src/wifipicker/diagnostics.py` — local diagnostic report building.
+- `src/wifipicker/branding.py`, `src/wifipicker/assets/` — rounded-tile logo PNG/ICO and app/tray icon helpers.
+- `docs/logo-original.png` — original transparent logo source; `assets/` holds the resized/tiled icons.
 - `src/wifipicker/cli.py` — diagnostic commands.
 - `tests/` — unit tests; no real Wi-Fi changes are needed to run them.
 

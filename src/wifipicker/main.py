@@ -5,6 +5,7 @@ import logging
 import sys
 import time
 
+from .branding import app_icon
 from .config import app_dir, load_config
 from .conditions import SystemConditions
 from .decision import DecisionEngine
@@ -77,6 +78,7 @@ def main() -> int:
 
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
+    app.setWindowIcon(app_icon())
     lock = QLockFile(str(base / "wifipicker.lock"))
     if not lock.tryLock(100):
         if not notify_running():

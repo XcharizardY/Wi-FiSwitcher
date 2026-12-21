@@ -35,8 +35,8 @@ jobs:
       - name: Build executables
         if: matrix.python-version == '3.12'
         run: |
-          pyinstaller --noconfirm --onefile --windowed --name WifiPicker --paths src run_wifipicker.py
-          pyinstaller --noconfirm --onefile --console --name wifipicker-cli --paths src run_cli.py
+          pyinstaller --noconfirm --onefile --windowed --name WifiPicker --paths src --icon src/wifipicker/assets/logo.ico --add-data "src/wifipicker/assets;wifipicker/assets" run_wifipicker.py
+          pyinstaller --noconfirm --onefile --console --name wifipicker-cli --paths src --icon src/wifipicker/assets/logo.ico run_cli.py
 
       - name: Upload executables
         if: matrix.python-version == '3.12'

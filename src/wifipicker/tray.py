@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QHBoxLayou
                              QLabel, QMenu, QPushButton, QSystemTrayIcon, QTableWidget,
                              QTableWidgetItem, QVBoxLayout)
 
+from .branding import logo_pixmap
 from .config import Config, save_config
 from .dashboard import DashboardWindow
 from .settings_dialog import SettingsDialog
@@ -25,6 +26,7 @@ log = logging.getLogger("wifipicker.tray")
 
 STATE_COLORS = {"good": "#2e9e5b", "bad": "#d98c1f", "disconnected": "#8a8f98",
                 "paused": "#5b6b8c", "error": "#c0392b", "settling": "#d98c1f"}
+TRAY_ICON_SIZE = 64
 
 WM_POWERBROADCAST = 0x0218
 PBT_APMRESUMESUSPEND = 0x0007
@@ -59,11 +61,8 @@ class ResumeWatcher(QAbstractNativeEventFilter):
         return False, 0
 
 
-def make_icon(state: str) -> QIcon:
-    pix = QPixmap(64, 64)
-    pix.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pix)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+def _draw_fallback_icon(p: QPainter, state: str) -> None:
+    """Draw the original state-colored disc when the logo asset is unavailable."""
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QColor(STATE_COLORS.get(state, STATE_COLORS["disconnected"])))
     p.drawEllipse(2, 2, 60, 60)
@@ -75,6 +74,22 @@ def make_icon(state: str) -> QIcon:
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QColor("#ffffff"))
     p.drawEllipse(28, 42, 8, 8)
+
+
+def make_icon(state: str) -> QIcon:
+    pix = QPixmap(TRAY_ICON_SIZE, TRAY_ICON_SIZE)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    logo = logo_pixmap(TRAY_ICON_SIZE)
+    if logo.isNull():
+        _draw_fallback_icon(p, state)
+    else:
+        p.drawPixmap(0, 0, logo)
+        # Keep the state visible at a glance as a badge on the logo tile.
+        p.setPen(QPen(QColor("#ffffff"), 3))
+        p.setBrush(QColor(STATE_COLORS.get(state, STATE_COLORS["disconnected"])))
+        p.drawEllipse(QRectF(44, 44, 18, 18))
     p.end()
     return QIcon(pix)
 

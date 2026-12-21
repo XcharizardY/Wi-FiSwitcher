@@ -1,8 +1,13 @@
+<p align="center">
+  <img src="src/wifipicker/assets/logo.png" alt="WifiPicker logo" width="160">
+</p>
+
 # WifiPicker
 
 Windows 10/11 tray app that keeps you on the best of your saved Wi-Fi networks.
 It only uses networks you already saved in Windows and never reads passwords.
 Probe history, switching history, and diagnostics stay on the local PC.
+The logo appears on the app windows, tray icon (with a colored status badge), and built exe.
 
 ## Setup
 
