@@ -4,11 +4,39 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  quality:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install locked dependencies
+        run: |
+          python -m pip install --require-hashes -r requirements-dev.lock
+          python -m pip install --no-deps -e .
+
+      - name: Lint
+        run: ruff check src tests run_wifipicker.py run_cli.py
+
+      - name: Type-check core modules
+        run: python -m mypy
+
+      - name: Audit dependencies
+        run: python -m pip_audit -r requirements-dev.lock --strict
+
   test:
     runs-on: windows-latest
     strategy:
@@ -22,24 +50,38 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install
+      - name: Install locked dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -e .[dev]
+          python -m pip install --require-hashes -r requirements-dev.lock
+          python -m pip install --no-deps -e .
 
       - name: Test
         run: |
           python -m pytest -q
           python -m compileall -q src tests
 
-      - name: Build executables
-        if: matrix.python-version == '3.12'
+  build:
+    needs: [quality, test]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install locked dependencies
         run: |
-          pyinstaller --noconfirm --onefile --windowed --name WifiPicker --paths src --icon src/wifipicker/assets/logo.ico --add-data "src/wifipicker/assets;wifipicker/assets" run_wifipicker.py
-          pyinstaller --noconfirm --onefile --console --name wifipicker-cli --paths src --icon src/wifipicker/assets/logo.ico run_cli.py
+          python -m pip install --require-hashes -r requirements-dev.lock
+          python -m pip install --no-deps -e .
+
+      - name: Build executables
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+
+      - name: Smoke-test CLI executable
+        run: .\dist\wifipicker-cli.exe --help | Out-Null
 
       - name: Upload executables
-        if: matrix.python-version == '3.12'
         uses: actions/upload-artifact@v4
         with:
           name: wifipicker-windows
