@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 from pathlib import Path
+from typing import Any
 
 from .probe import ProbeResult
 
@@ -67,7 +68,7 @@ class History:
             )
 
     @staticmethod
-    def _result(row) -> ProbeResult:
+    def _result(row: tuple[Any, ...]) -> ProbeResult:
         ts, ok, latency, jitter, loss, speed, captive, error = row
         return ProbeResult(ts, bool(ok), latency, jitter, loss, speed, bool(captive), error)
 
@@ -92,7 +93,7 @@ class History:
             ).fetchall()
         return [self._result(row) for row in reversed(rows)]
 
-    def recent_results(self, limit: int = 200, since: float = 0.0) -> list[dict]:
+    def recent_results(self, limit: int = 200, since: float = 0.0) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._db.execute(
                 "SELECT id, network, bssid, signal, ts, ok, latency_ms, jitter_ms, loss, speed_mbps,"
@@ -101,9 +102,9 @@ class History:
             ).fetchall()
         keys = ("id", "network", "bssid", "signal", "ts", "ok", "latency_ms", "jitter_ms", "loss",
                 "speed_mbps", "captive", "error")
-        out = []
+        out: list[dict[str, Any]] = []
         for row in rows:
-            item = dict(zip(keys, row))
+            item = dict(zip(keys, row, strict=True))
             item["ok"], item["captive"] = bool(item["ok"]), bool(item["captive"])
             out.append(item)
         return out
@@ -121,7 +122,7 @@ class History:
         rows = self.recent_bss(bssid, limit=1)
         return rows[0] if rows else None
 
-    def add_switch(self, event: dict) -> None:
+    def add_switch(self, event: dict[str, Any]) -> None:
         with self._lock, self._db:
             self._db.execute(
                 "INSERT INTO switches (ts, kind, from_network, to_network, from_bssid, to_bssid,"
@@ -134,7 +135,7 @@ class History:
                  str(event.get("why", event.get("reason", "")))[:400]),
             )
 
-    def recent_switches(self, limit: int = 100, since: float = 0.0) -> list[dict]:
+    def recent_switches(self, limit: int = 100, since: float = 0.0) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._db.execute(
                 "SELECT id, ts, kind, from_network, to_network, from_bssid, to_bssid, old_score,"
@@ -143,7 +144,7 @@ class History:
             ).fetchall()
         keys = ("id", "ts", "kind", "from", "to", "from_bssid", "to_bssid", "old_score", "new_quality",
                 "why")
-        return [dict(zip(keys, row)) for row in rows]
+        return [dict(zip(keys, row, strict=True)) for row in rows]
 
     def prune(self, older_than_ts: float) -> int:
         with self._lock, self._db:
@@ -151,7 +152,7 @@ class History:
             removed += self._db.execute("DELETE FROM switches WHERE ts < ?", (older_than_ts,)).rowcount
             return removed
 
-    def counts(self) -> dict:
+    def counts(self) -> dict[str, int]:
         with self._lock:
             results = self._db.execute("SELECT COUNT(*) FROM results").fetchone()[0]
             switches = self._db.execute("SELECT COUNT(*) FROM switches").fetchone()[0]

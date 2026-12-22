@@ -1,8 +1,14 @@
 import ctypes
 
-from wifipicker.wlan_events import (GUID, WLAN_NOTIFICATION_DATA, WLAN_NOTIFICATION_SOURCE_ACM,
-                                    WLAN_NOTIFICATION_SOURCE_MSM, WLAN_NOTIFICATION_SOURCE_NONE,
-                                    WlanNotifier, interesting_notification)
+from wifipicker.wlan_events import (
+    GUID,
+    WLAN_NOTIFICATION_DATA,
+    WLAN_NOTIFICATION_SOURCE_ACM,
+    WLAN_NOTIFICATION_SOURCE_MSM,
+    WLAN_NOTIFICATION_SOURCE_NONE,
+    WlanNotifier,
+    interesting_notification,
+)
 
 # WLAN_NOTIFICATION_ACM values (wlanapi.h, after L2_NOTIFICATION_CODE_PUBLIC_BEGIN = 0)
 ACM_CONNECTION_COMPLETE = 10

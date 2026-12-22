@@ -5,7 +5,7 @@ import ctypes
 import logging
 import sys
 import threading
-from ctypes import POINTER, Structure, byref, c_uint16, c_uint32, c_ubyte, c_void_p
+from ctypes import POINTER, Structure, byref, c_ubyte, c_uint16, c_uint32, c_void_p
 
 log = logging.getLogger("wifipicker.wlan_events")
 

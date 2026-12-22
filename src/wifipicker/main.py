@@ -6,8 +6,8 @@ import sys
 import time
 
 from .branding import app_icon
-from .config import app_dir, load_config
 from .conditions import SystemConditions
+from .config import app_dir, load_config
 from .decision import DecisionEngine
 from .history import History
 from .idle import IdleDetector
@@ -96,7 +96,7 @@ def main() -> int:
                           on_status=bridge.status.emit, on_warning=bridge.warning.emit,
                           on_switch=bridge.switched.emit, on_snapshot=bridge.snapshot.emit,
                           conditions=SystemConditions(cfg))
-    tray = TrayApp(cfg, cfg_path, scheduler, bridge, base)  # noqa: F841 - keeps the tray alive
+    tray = TrayApp(cfg, cfg_path, scheduler, bridge, base)
     server = InstanceServer(tray.show_status)
     if not server.listen():
         log.warning("could not open the activation channel; second launches will just exit")

@@ -5,7 +5,7 @@ import base64
 import logging
 import re
 import subprocess
-from typing import Callable
+from collections.abc import Callable
 
 from .config import Config
 
@@ -87,7 +87,7 @@ def read_battery() -> tuple[bool, int | None] | None:
         return None
     if battery is None:
         return None
-    percent = None if battery.percent is None else int(round(battery.percent))
+    percent = None if battery.percent is None else round(battery.percent)
     return battery.power_plugged is False, percent
 
 

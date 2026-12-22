@@ -9,12 +9,30 @@ import threading
 import time
 from pathlib import Path
 
-from PyQt6.QtCore import (QAbstractNativeEventFilter, QObject, QRectF, Qt, QTimer, pyqtSignal,
-                          pyqtSlot)
+from PyQt6.QtCore import (
+    QAbstractNativeEventFilter,
+    QObject,
+    QRectF,
+    Qt,
+    QTimer,
+    pyqtSignal,
+    pyqtSlot,
+)
 from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
-from PyQt6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView,
-                             QLabel, QMenu, QPushButton, QSystemTrayIcon, QTableWidget,
-                             QTableWidgetItem, QVBoxLayout)
+from PyQt6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QDialogButtonBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QMenu,
+    QPushButton,
+    QSystemTrayIcon,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+)
 
 from .branding import logo_pixmap
 from .config import Config, save_config
@@ -302,7 +320,7 @@ class TrayApp(QObject):
         self._undo_timer.setSingleShot(True)
         self._undo_timer.timeout.connect(lambda: self.undo_action.setEnabled(False))
         logs = QAction("Open log folder", menu)
-        logs.triggered.connect(lambda: os.startfile(str(self.log_dir)))  # noqa: S606 - fixed local path
+        logs.triggered.connect(lambda: os.startfile(str(self.log_dir)))
         quit_action = QAction("Quit", menu)
         quit_action.triggered.connect(QApplication.quit)
         menu.addAction(status)

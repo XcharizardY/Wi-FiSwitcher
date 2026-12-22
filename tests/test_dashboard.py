@@ -4,9 +4,15 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QGuiApplication
 
 from wifipicker.config import Config
-from wifipicker.dashboard import (DashboardWindow, HistoryChart, format_ap_parts,
-                                  format_status_detail, format_status_heading,
-                                  format_switch_event, render_decision)
+from wifipicker.dashboard import (
+    DashboardWindow,
+    HistoryChart,
+    format_ap_parts,
+    format_status_detail,
+    format_status_heading,
+    format_switch_event,
+    render_decision,
+)
 
 TS = 1700000000
 

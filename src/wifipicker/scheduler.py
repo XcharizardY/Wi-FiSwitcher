@@ -8,15 +8,30 @@ import time
 from dataclasses import asdict
 
 from .config import MODES, Config
-from .decision import (Candidate, DecisionEngine, evil_twin_warnings, ineligible_reason,
-                       security_mismatch, switch_and_verify, visible_signal)
+from .decision import (
+    Candidate,
+    DecisionEngine,
+    evil_twin_warnings,
+    ineligible_reason,
+    security_mismatch,
+    switch_and_verify,
+    visible_signal,
+)
 from .history import History
 from .log import decision_log
 from .probe import ProbeResult, invoke_probe, probe
 from .scoring import network_score, recent_score, sample_quality
 from .steering import channel_congestion, steer_target
-from .wlan import (Bss, CurrentConnection, Profile, VisibleNetwork, WlanError, bss_security_problem,
-                   find_bss, is_secure_auth)
+from .wlan import (
+    Bss,
+    CurrentConnection,
+    Profile,
+    VisibleNetwork,
+    WlanError,
+    bss_security_problem,
+    find_bss,
+    is_secure_auth,
+)
 
 log = logging.getLogger("wifipicker.scheduler")
 
@@ -1482,13 +1497,12 @@ class Scheduler(threading.Thread):
                                     to_bssid=after_switch.bssid if after_switch else "",
                                     interface=iface)
                 return f"{label}: moved to {best.profile.name}", True
-        if on_name != origin:
-            if not self._connect(origin, iface):
-                self._set_pending_return({"from": on_name, "to": origin})
-                decision_log.warning("%s sweep: could not return to %s; will retry",
-                                     "emergency" if emergency else "idle", origin)
-                label = "Emergency test" if emergency else "Idle test"
-                return f"{label}: return to {origin} pending; will retry", False
+        if on_name != origin and not self._connect(origin, iface):
+            self._set_pending_return({"from": on_name, "to": origin})
+            decision_log.warning("%s sweep: could not return to %s; will retry",
+                                 "emergency" if emergency else "idle", origin)
+            label = "Emergency test" if emergency else "Idle test"
+            return f"{label}: return to {origin} pending; will retry", False
         if tested:
             label = "Emergency test" if emergency else "Idle test"
             return f"{label}: checked {', '.join(tested)}; staying on {origin}", False

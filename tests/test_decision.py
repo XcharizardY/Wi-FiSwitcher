@@ -1,6 +1,12 @@
 from wifipicker.config import Config
-from wifipicker.decision import (Candidate, DecisionEngine, evil_twin_warnings, ineligible_reason,
-                                 switch_and_verify, visible_signal)
+from wifipicker.decision import (
+    Candidate,
+    DecisionEngine,
+    evil_twin_warnings,
+    ineligible_reason,
+    switch_and_verify,
+    visible_signal,
+)
 from wifipicker.history import History
 from wifipicker.probe import ProbeResult
 from wifipicker.wlan import Bss, CurrentConnection, Profile, VisibleNetwork

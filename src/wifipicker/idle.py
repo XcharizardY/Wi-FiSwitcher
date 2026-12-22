@@ -4,6 +4,8 @@ from __future__ import annotations
 import ctypes
 import sys
 import time
+from collections.abc import Callable
+from typing import Any
 
 from .config import Config
 
@@ -21,7 +23,7 @@ def notification_reason(state: int) -> str | None:
 
 
 class IdleDetector:
-    def __init__(self, cfg: Config, clock=time.monotonic):
+    def __init__(self, cfg: Config, clock: Callable[[], float] = time.monotonic) -> None:
         self.cfg = cfg
         self.clock = clock
         self._iface: str | None = None
@@ -41,7 +43,8 @@ class IdleDetector:
         counters = psutil.net_io_counters(pernic=True).get(self._iface)
         if counters is None:
             return
-        total, now = counters.bytes_sent + counters.bytes_recv, self.clock()
+        total = int(counters.bytes_sent + counters.bytes_recv)
+        now = self.clock()
         if self._last and now > self._last[0]:
             self.traffic_kBps = max(0, total - self._last[1]) / (now - self._last[0]) / 1024
         self._last = (now, total)
@@ -58,8 +61,8 @@ class IdleDetector:
         info.cbSize = ctypes.sizeof(info)
         if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
             return 0.0
-        now = ctypes.windll.kernel32.GetTickCount() & 0xFFFFFFFF
-        return ((now - info.dwTime) & 0xFFFFFFFF) / 1000.0
+        now = int(ctypes.windll.kernel32.GetTickCount()) & 0xFFFFFFFF
+        return ((now - int(info.dwTime)) & 0xFFFFFFFF) / 1000.0
 
     @staticmethod
     def fullscreen_reason() -> str | None:
@@ -77,7 +80,7 @@ class IdleDetector:
             return False
         import winreg
 
-        def in_use(key, depth=0) -> bool:
+        def in_use(key: Any, depth: int = 0) -> bool:
             i = 0
             while True:
                 try:
@@ -116,7 +119,7 @@ class IdleDetector:
         for name, stats in psutil.net_if_stats().items():
             lowered = name.lower()
             if stats.isup and any(h in lowered for h in _VPN_HINTS):
-                return name
+                return str(name)
         return None
 
     def switch_block_reason(self) -> str | None:

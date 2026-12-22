@@ -6,11 +6,25 @@ import pytest
 
 from wifipicker import wlan as wlan_module
 from wifipicker.probe import ProbeTarget
-from wifipicker.wlan import (Bss, Profile, WlanClient, WlanError, _usable_address, auth_class,
-                             bss_security_problem, find_bss, has_ipv4, has_usable_address,
-                             internet_reachable, parse_interfaces, parse_networks,
-                             parse_profile_detail, parse_profile_names, security_rank,
-                             weaker_security)
+from wifipicker.wlan import (
+    Bss,
+    Profile,
+    WlanClient,
+    WlanError,
+    _usable_address,
+    auth_class,
+    bss_security_problem,
+    find_bss,
+    has_ipv4,
+    has_usable_address,
+    internet_reachable,
+    parse_interfaces,
+    parse_networks,
+    parse_profile_detail,
+    parse_profile_names,
+    security_rank,
+    weaker_security,
+)
 
 INTERFACES = """
 There is 1 interface on the system:

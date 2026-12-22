@@ -8,12 +8,33 @@ import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
-from ctypes import (POINTER, Structure, byref, c_int32, c_size_t, c_ubyte, c_uint16, c_uint32,
-                    c_uint64, c_void_p, c_wchar_p, sizeof)
+from ctypes import (
+    POINTER,
+    Structure,
+    byref,
+    c_int32,
+    c_size_t,
+    c_ubyte,
+    c_uint16,
+    c_uint32,
+    c_uint64,
+    c_void_p,
+    c_wchar_p,
+    sizeof,
+)
 from dataclasses import dataclass
 
-from .wlan import (Bss, CurrentConnection, Profile, VisibleNetwork, WlanClient, WlanError, _safe_arg,
-                   has_usable_address, security_rank)
+from .wlan import (
+    Bss,
+    CurrentConnection,
+    Profile,
+    VisibleNetwork,
+    WlanClient,
+    WlanError,
+    _safe_arg,
+    has_usable_address,
+    security_rank,
+)
 
 log = logging.getLogger("wifipicker.wlan")
 
@@ -798,7 +819,7 @@ class NativeWlanClient(WlanClient):
 
     def _request_connect(self, profile: str, interface: str, bssid: str | None = None) -> None:
         _, guid = self._guid(interface)
-        params, keepalive = make_connect_parameters(profile, bssid)
+        params, _keepalive = make_connect_parameters(profile, bssid)
         with self._lock:
             self._check("WlanConnect", self._api.WlanConnect(self._handle, byref(guid), byref(params), None))
 

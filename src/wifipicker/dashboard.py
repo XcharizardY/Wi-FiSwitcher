@@ -6,10 +6,29 @@ from pathlib import Path
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen
-from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog,
-                             QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                             QPlainTextEdit, QPushButton, QSizePolicy, QSpinBox, QSplitter,
-                             QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QPushButton,
+    QSizePolicy,
+    QSpinBox,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
 from .config import MODES, Config
 from .diagnostics import build_diagnostics, format_diagnostics
@@ -336,7 +355,7 @@ class HistoryChart(QWidget):
             def point_y(value: float) -> float:
                 return plot.bottom() - (value - low) / (high - low) * plot.height()
 
-            deltas = sorted(b[0] - a[0] for a, b in zip(self._points, self._points[1:])
+            deltas = sorted(b[0] - a[0] for a, b in zip(self._points, self._points[1:], strict=False)
                             if b[0] > a[0])
             median = deltas[len(deltas) // 2] if deltas else 60.0
             gap = max(60.0, median * 5)

@@ -4,7 +4,7 @@ from __future__ import annotations
 import getpass
 import hashlib
 import time
-from typing import Callable
+from collections.abc import Callable
 
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 

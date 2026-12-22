@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from .config import Config
 from .log import decision_log
 from .probe import ProbeResult, invoke_probe
 from .scoring import recent_score, sample_quality
-from .wlan import (Profile, VisibleNetwork, bss_security_problem, is_secure_auth,
-                   weaker_security)
+from .wlan import Profile, VisibleNetwork, bss_security_problem, is_secure_auth, weaker_security
 
 
 @dataclass
@@ -94,7 +95,7 @@ def ineligible_reason(profile: Profile, networks: list[VisibleNetwork], cfg: Con
 
 
 class DecisionEngine:
-    def __init__(self, cfg: Config, clock=time.time):
+    def __init__(self, cfg: Config, clock: Callable[[], float] = time.time) -> None:
         self.cfg = cfg
         self.clock = clock
         self.bad_streak = 0
@@ -139,21 +140,29 @@ class DecisionEngine:
         scored = [c for c in candidates if c.profile.name != current and c.score is not None]
         if not scored:
             return Decision(False, "Current network is bad, no tested alternative yet")
-        ready = self.ready_candidates(current, candidates)
+        ready = [c for c in self.ready_candidates(current, candidates) if c.score is not None]
         if not ready:
             return Decision(False, "Current network is bad, every tested alternative recently failed")
-        best = max(ready, key=lambda c: c.score)
+        best = max(ready, key=lambda c: c.score if c.score is not None else float("-inf"))
+        best_score = best.score
+        assert best_score is not None
         if emergency:
-            if best.score <= 0:
+            if best_score <= 0:
                 return Decision(False, f"Best alternative {best.profile.name} also failed its last test")
-            return Decision(True, f"Emergency switch to {best.profile.name} (score {best.score:.0f})", best)
+            return Decision(True, f"Emergency switch to {best.profile.name} (score {best_score:.0f})",
+                            best)
         required = self.required_score(current_score)
-        if best.score < required:
-            return Decision(False, f"Best alternative {best.profile.name} scores {best.score:.0f}, needs {required:.0f}")
-        return Decision(True, f"Switching to {best.profile.name} ({best.score:.0f} vs {current_score:.0f})", best)
+        if best_score < required:
+            return Decision(
+                False,
+                f"Best alternative {best.profile.name} scores {best_score:.0f}, "
+                f"needs {required:.0f}",
+            )
+        return Decision(True, f"Switching to {best.profile.name} ({best_score:.0f} vs {current_score:.0f})",
+                        best)
 
 
-def _actual_profile(wlan, interface: str, fallback: str = "") -> str:
+def _actual_profile(wlan: Any, interface: str, fallback: str = "") -> str:
     """Read the network the adapter is really on after a rollback attempt."""
     try:
         cur = wlan.current(interface)
@@ -164,12 +173,19 @@ def _actual_profile(wlan, interface: str, fallback: str = "") -> str:
     return fallback
 
 
-def switch_and_verify(wlan, interface: str, old_profile: str, target_profile: str, old_score: float,
-                       probe_fn, history, engine: DecisionEngine, connect=None,
-                      stop_check=None, target_bssid: str = "") -> SwitchOutcome:
+def switch_and_verify(wlan: Any, interface: str, old_profile: str, target_profile: str,
+                      old_score: float, probe_fn: Callable[..., ProbeResult], history: Any,
+                      engine: DecisionEngine, connect: Callable[..., bool] | None = None,
+                      stop_check: Callable[[], object] | None = None,
+                      target_bssid: str = "") -> SwitchOutcome:
     """Connect to the winner, probe it on the same adapter, and roll back if it is worse."""
     connect = connect or wlan.connect
-    stopping = (lambda: bool(stop_check())) if stop_check is not None else (lambda: False)
+    if stop_check is not None:
+        def stopping() -> bool:
+            return bool(stop_check())
+    else:
+        def stopping() -> bool:
+            return False
 
     def interrupted(reason: str, new_quality: float | None = None, rolled_back: bool = False,
                     final_profile: str = "") -> SwitchOutcome:

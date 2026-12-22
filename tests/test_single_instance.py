@@ -5,8 +5,13 @@ import time
 from PyQt6.QtCore import QCoreApplication
 from PyQt6.QtNetwork import QLocalSocket
 
-from wifipicker.single_instance import (ACTIVATE_MESSAGE, InstanceServer, is_activate_message,
-                                        notify_running, server_name)
+from wifipicker.single_instance import (
+    ACTIVATE_MESSAGE,
+    InstanceServer,
+    is_activate_message,
+    notify_running,
+    server_name,
+)
 
 
 def test_server_name_is_stable_and_per_user():

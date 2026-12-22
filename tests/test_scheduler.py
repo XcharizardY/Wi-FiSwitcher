@@ -171,7 +171,7 @@ def test_idle_sweep_tests_stale_network_and_moves_to_better_one():
 def test_idle_sweep_returns_home_when_nothing_better():
     w = World({"Home": GOOD, "Office": BAD})
     w.idle = True
-    s, statuses = make(w)
+    s, _ = make(w)
     s.tick()
     assert w.calls == ["Office", "Home"] and w.on == "Home"
 
@@ -1929,7 +1929,7 @@ def test_switch_targets_safe_ap_when_same_ssid_has_weaker_ap():
         "Home": [Bss("h1", 80, auth="WPA2-Personal")],
         "Office": [Bss("rogue", 99, auth="Open"), Bss("safe", 70, auth="WPA2-Personal")],
     }, quality={"Home": BAD, "Office": GOOD}, on="Home", on_bssid="h1", idle=True)
-    s, statuses = make(w, cooldown_s=0)
+    s, _ = make(w, cooldown_s=0)
     for _ in range(5):
         w.t += 45
         s.tick()
@@ -1945,7 +1945,7 @@ def test_scheduler_rejects_network_when_all_aps_have_weaker_security():
         "Home": [Bss("h1", 80, auth="WPA2-Personal")],
         "Office": [Bss("rogue", 99, auth="Open"), Bss("weak", 70, auth="WPA-Personal")],
     }, quality={"Home": BAD, "Office": GOOD}, on="Home", on_bssid="h1", idle=True)
-    s, statuses = make(w, cooldown_s=0)
+    s, _ = make(w, cooldown_s=0)
     for _ in range(6):
         w.t += 45
         s.tick()
@@ -1959,7 +1959,7 @@ def test_confirm_targets_safe_ap_when_same_ssid_has_weaker_ap():
         "Home": [Bss("h1", 80, auth="WPA2-Personal")],
         "Office": [Bss("rogue", 99, auth="Open"), Bss("safe", 70, auth="WPA2-Personal")],
     }, quality={"Home": BAD, "Office": GOOD}, on="Home", on_bssid="h1", idle=True)
-    s, statuses = make(w, mode="confirm", bad_checks_in_row=3, cooldown_s=0)
+    s, _ = make(w, mode="confirm", bad_checks_in_row=3, cooldown_s=0)
     s.history.add("Office", "safe", ProbeResult(w.t - 10, True, *GOOD, False))
     for _ in range(3):
         w.t += 45
@@ -1975,7 +1975,7 @@ def test_scheduler_warns_about_weaker_same_ssid_ap():
     w = ApWorld({
         "Home": [Bss("h1", 80, auth="WPA2-Personal"), Bss("evil", 95, auth="Open")],
     }, quality={"Home": GOOD}, on="Home", on_bssid="h1", idle=True)
-    s, statuses = make(w)
+    s, _ = make(w)
     warnings = []
     s._on_warning = warnings.append
     s.tick()

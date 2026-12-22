@@ -1,7 +1,5 @@
 import sys
 
-import pytest
-
 from wifipicker import main as main_module
 from wifipicker.main import cleanup_resources
 
@@ -176,7 +174,6 @@ def test_cleanup_resources_continues_after_individual_resource_errors():
 
 def test_main_installs_single_resume_watcher_and_cleans_up_in_order(tmp_path, monkeypatch):
     events = []
-    cfg = main_module.load_config(tmp_path / "missing.json")
 
     class FakeSignal:
         def __init__(self, name):
@@ -323,6 +320,7 @@ def test_main_installs_single_resume_watcher_and_cleans_up_in_order(tmp_path, mo
 
     import PyQt6.QtCore as qtcore
     import PyQt6.QtWidgets as qtwidgets
+
     import wifipicker.tray as tray_module
 
     monkeypatch.setattr(tray_module, "Bridge", FakeBridge)

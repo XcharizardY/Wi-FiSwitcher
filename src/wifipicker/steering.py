@@ -68,7 +68,8 @@ def steer_target(current: CurrentConnection, visible: list[VisibleNetwork], cfg:
     if not expected_auth:
         expected_auth = next((net.auth for net in visible
                               if net.ssid == current.ssid and net.auth), "")
-    best_key: tuple | None = None
+    best_key: (tuple[tuple[int, float], tuple[int, int], tuple[int, int], int, int, int, int, str]
+               | None) = None
     best: SteerTarget | None = None
     for net in visible:
         if net.ssid != current.ssid:

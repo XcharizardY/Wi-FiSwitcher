@@ -420,7 +420,6 @@ def test_iter_bss_entries_skips_invalid_ie_and_still_finds_next_entry():
 
 
 def test_iter_bss_entries_is_bounded_by_len_total_and_count():
-    size = native.sizeof(native.WLAN_BSS_ENTRY)
     entry = _bss_entry("Home", [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01], -50, 80, 5180000)
     one = _raw_bss_list([(entry, _ie(0, b"Home"), None, None)])
 

@@ -1,20 +1,28 @@
 import ctypes
 import sys
 from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 from PyQt6 import sip
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QDialog
 
+from wifipicker import tray as tray_module
 from wifipicker.config import Config, load_config
 from wifipicker.dashboard import DashboardWindow
-from wifipicker.settings_dialog import SettingsPanel
-from wifipicker import tray as tray_module
-from wifipicker.tray import (_MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, WM_POWERBROADCAST,
-                             Bridge, ResumeWatcher, StatusWindow, TrayApp, ap_summary,
-                             is_resume_message)
-
+from wifipicker.tray import (
+    _MSG,
+    PBT_APMRESUMEAUTOMATIC,
+    PBT_APMRESUMESUSPEND,
+    WM_POWERBROADCAST,
+    Bridge,
+    ResumeWatcher,
+    StatusWindow,
+    TrayApp,
+    ap_summary,
+    is_resume_message,
+)
 
 PBT_APMSUSPEND = 0x0004
 
@@ -127,7 +135,7 @@ def fake_tray_icon(monkeypatch):
     class FakeTrayIcon(QObject):
         messageClicked = pyqtSignal()
         MessageIcon = FakeMessageIcon
-        instances = []
+        instances: ClassVar[list["FakeTrayIcon"]] = []
 
         def __init__(self, icon=None):
             super().__init__()

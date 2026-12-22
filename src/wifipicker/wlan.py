@@ -1,16 +1,22 @@
 """Windows Wi-Fi access through netsh (fallback backend; see wlan_native for the default)."""
 from __future__ import annotations
 
+import contextlib
 import inspect
 import re
 import socket
 import subprocess
 import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from typing import Callable
 
-from .probe import (ProbeTarget, interface_addresses, interface_online, open_connection,
-                    resolve_target, usable_address)
+from .probe import (
+    interface_addresses,
+    interface_online,
+    open_connection,
+    resolve_target,
+    usable_address,
+)
 
 NETSH_TIMEOUT_S = 10
 _KV = re.compile(r"^\s*([^:]+?)\s*:\s?(.*?)\s*$")
@@ -186,7 +192,7 @@ def _pct(value: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def _kv_lines(text: str):
+def _kv_lines(text: str) -> Iterator[tuple[int, str, str]]:
     for line in text.splitlines():
         m = _KV.match(line)
         if m:
@@ -293,10 +299,8 @@ def internet_reachable(host: str = "1.1.1.1", port: int = 443, timeout: float = 
     try:
         return True
     finally:
-        try:
+        with contextlib.suppress(OSError):
             sock.close()
-        except OSError:
-            pass
 
 
 class WlanClient:
@@ -304,12 +308,20 @@ class WlanClient:
     supports_bssid = False
 
     def __init__(self, runner: Callable[[list[str]], str] = run_netsh,
-                 ip_check: Callable[[str], bool] = has_usable_address, sleep=time.sleep,
-                 online_check: Callable[[], bool] | None = None, monotonic=time.monotonic):
+                 ip_check: Callable[[str], bool] = has_usable_address,
+                 sleep: Callable[[float], None] = time.sleep,
+                 online_check: Callable[..., bool] | None = None,
+                 monotonic: Callable[[], float] = time.monotonic) -> None:
         self._run = runner
         self._ip_check = ip_check
         self._sleep = sleep
-        self._online_check = online_check or (lambda iface: internet_reachable(interface=iface))
+        if online_check is None:
+            def _default_online(iface: str) -> bool:
+                return internet_reachable(interface=iface)
+
+            self._online_check: Callable[..., bool] = _default_online
+        else:
+            self._online_check = online_check
         self._monotonic = monotonic
         self._stop_check: Callable[[], bool] | None = None
 
@@ -329,7 +341,9 @@ class WlanClient:
         if interface:
             items = [i for i in items if i.interface == interface]
         connected = [i for i in items if i.connected]
-        return (connected or items or [None])[0]
+        if connected:
+            return connected[0]
+        return items[0] if items else None
 
     def profile_names(self, interface: str | None = None) -> list[str]:
         return parse_profile_names(self._run(["show", "profiles", *self._iface_arg(interface)]))

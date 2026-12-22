@@ -1,22 +1,36 @@
 import socket
 import struct
 from types import SimpleNamespace
+from typing import ClassVar
 
 import psutil
 import pytest
 
-from wifipicker import __version__, probe as probe_module
-from wifipicker.probe import (ProbeTarget, check_captive, download_mbps, interface_addresses,
-                              interface_index, interface_online, invoke_probe, open_connection,
-                              planned_endpoints, probe, resolve_target, summarize, tcp_connect_ms)
+from wifipicker import __version__
+from wifipicker import probe as probe_module
+from wifipicker.probe import (
+    ProbeTarget,
+    check_captive,
+    download_mbps,
+    interface_addresses,
+    interface_index,
+    interface_online,
+    invoke_probe,
+    open_connection,
+    planned_endpoints,
+    probe,
+    resolve_target,
+    summarize,
+    tcp_connect_ms,
+)
 
 
 def test_user_agent_matches_package_version():
-    assert probe_module.USER_AGENT == f"WifiPicker/{__version__}"
+    assert f"WifiPicker/{__version__}" == probe_module.USER_AGENT
 
 
 class FakeSocket:
-    instances: list["FakeSocket"] = []
+    instances: ClassVar[list["FakeSocket"]] = []
 
     def __init__(self, family=socket.AF_INET, socktype=socket.SOCK_STREAM, proto=0,
                  fail_connect=False):

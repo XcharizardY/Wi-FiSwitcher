@@ -23,7 +23,7 @@ def _setting(field: str, label: str, unit: str, *, scale: float = 1.0, decimals:
     low, high = CONFIG_LIMITS[field]
     lo, hi = round(low * scale, 6), round(high * scale, 6)
     if not decimals:
-        lo, hi = int(round(lo)), int(round(hi))
+        lo, hi = round(lo), round(hi)
     return Setting(field, label, unit, lo, hi, scale=scale, decimals=decimals, help=help)
 
 
@@ -66,7 +66,7 @@ ALL_SETTINGS = [s for _, items in SECTIONS for s in items]
 
 
 def display_value(cfg: Config, s: Setting) -> float:
-    return round(getattr(cfg, s.field) * s.scale, s.decimals)
+    return round(float(getattr(cfg, s.field)) * s.scale, s.decimals)
 
 
 def apply_values(cfg: Config, values: dict[str, float]) -> None:
@@ -77,4 +77,4 @@ def apply_values(cfg: Config, values: dict[str, float]) -> None:
         shown = min(max(float(values[s.field]), s.minimum), s.maximum)
         stored = shown / s.scale
         current = getattr(cfg, s.field)
-        setattr(cfg, s.field, int(round(stored)) if isinstance(current, int) else stored)
+        setattr(cfg, s.field, round(stored) if isinstance(current, int) else stored)

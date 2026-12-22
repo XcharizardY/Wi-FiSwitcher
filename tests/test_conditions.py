@@ -1,9 +1,17 @@
 import subprocess
 
 from wifipicker import conditions
-from wifipicker.conditions import (COST_FIXED, COST_UNKNOWN, COST_UNRESTRICTED, COST_VARIABLE,
-                                   SystemConditions, is_metered, parse_cost_output,
-                                   query_connection_cost, read_battery)
+from wifipicker.conditions import (
+    COST_FIXED,
+    COST_UNKNOWN,
+    COST_UNRESTRICTED,
+    COST_VARIABLE,
+    SystemConditions,
+    is_metered,
+    parse_cost_output,
+    query_connection_cost,
+    read_battery,
+)
 from wifipicker.config import Config
 
 

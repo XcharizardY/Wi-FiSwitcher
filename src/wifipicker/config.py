@@ -98,7 +98,7 @@ def load_config(path: Path) -> Config:
                 continue
             low, high = CONFIG_LIMITS.get(f.name, (0, math.inf))
             clamped = min(max(value, low), high)
-            setattr(cfg, f.name, int(round(clamped)) if isinstance(default, int) else float(clamped))
+            setattr(cfg, f.name, round(clamped) if isinstance(default, int) else float(clamped))
         elif isinstance(default, list) and isinstance(value, list) and \
                 all(isinstance(v, str) for v in value):
             setattr(cfg, f.name, list(value))
@@ -106,9 +106,9 @@ def load_config(path: Path) -> Config:
             if f.name == "mode":
                 if value in MODES:
                     setattr(cfg, f.name, value)
-            elif f.name == "pinned_network":
-                if len(value) <= 256 and all(ord(c) >= 32 for c in value):
-                    setattr(cfg, f.name, value)
+            elif (f.name == "pinned_network" and len(value) <= 256
+                  and all(ord(c) >= 32 for c in value)):
+                setattr(cfg, f.name, value)
     return cfg
 
 

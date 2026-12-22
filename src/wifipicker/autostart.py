@@ -1,6 +1,7 @@
 """Start with Windows via the per-user Run key (no admin rights needed)."""
 from __future__ import annotations
 
+import contextlib
 import sys
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -38,7 +39,5 @@ def set_enabled(enabled: bool) -> None:
         if enabled:
             winreg.SetValueEx(key, VALUE, 0, winreg.REG_SZ, command())
         else:
-            try:
+            with contextlib.suppress(FileNotFoundError):
                 winreg.DeleteValue(key, VALUE)
-            except FileNotFoundError:
-                pass

@@ -7,14 +7,18 @@ from masking a broken connection.
 """
 from __future__ import annotations
 
+import contextlib
 import http.client
 import inspect
 import ipaddress
+import itertools
 import socket
+import ssl
 import statistics
 import struct
 import sys
 import time
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit
@@ -50,7 +54,7 @@ class ProbeResult:
     error: str = ""
 
     @classmethod
-    def failed(cls, error: str, ts: float | None = None) -> "ProbeResult":
+    def failed(cls, error: str, ts: float | None = None) -> ProbeResult:
         return cls(ts or time.time(), False, None, None, 1.0, None, False, error)
 
 
@@ -225,7 +229,7 @@ def open_connection(host: str, port: int, timeout: float,
         except OSError as exc:
             last_error = exc
             continue
-        seen: set[tuple] = set()
+        seen: set[tuple[int, object]] = set()
         for family, socktype, proto, _canon, sockaddr in infos:
             if not target.family_available(family):
                 continue
@@ -243,10 +247,8 @@ def open_connection(host: str, port: int, timeout: float,
             except OSError as exc:
                 last_error = exc
                 if sock is not None:
-                    try:
+                    with contextlib.suppress(OSError):
                         sock.close()
-                    except OSError:
-                        pass
     raise last_error or OSError(f"could not connect to {host}:{port}")
 
 
@@ -260,10 +262,8 @@ def tcp_connect_ms(host: str, port: int, timeout: float,
     try:
         return (time.perf_counter() - start) * 1000
     finally:
-        try:
+        with contextlib.suppress(OSError):
             sock.close()
-        except OSError:
-            pass
 
 
 def _endpoint_samples(host: str, port: int, count: int, timeout: float,
@@ -286,13 +286,14 @@ def summarize(per_endpoint: list[list[float | None]]) -> tuple[float | None, flo
     diffs = []
     for s in per_endpoint:
         vals = [v for v in s if v is not None]
-        diffs += [abs(b - a) for a, b in zip(vals, vals[1:])]
+        diffs += [abs(b - a) for a, b in itertools.pairwise(vals)]
     jitter = statistics.fmean(diffs) if diffs else 0.0
     return statistics.median(good), jitter, loss
 
 
-def planned_endpoints(target: ProbeTarget, endpoints=None,
-                      ipv6_endpoints=None) -> list[tuple[str, int]]:
+def planned_endpoints(target: ProbeTarget,
+                      endpoints: Sequence[tuple[str, int]] | None = None,
+                      ipv6_endpoints: Sequence[tuple[str, int]] | None = None) -> list[tuple[str, int]]:
     """Choose endpoints compatible with the address families on the target."""
     v4_pool = list(endpoints if endpoints is not None else DEFAULT_ENDPOINTS)
     if not target.bound:
@@ -330,7 +331,7 @@ def planned_endpoints(target: ProbeTarget, endpoints=None,
 
 class _BoundHTTPConnection(http.client.HTTPConnection):
     def __init__(self, host: str, port: int | None = None, *, timeout: float = 5.0,
-                 target: ProbeTarget | None = None):
+                 target: ProbeTarget | None = None) -> None:
         super().__init__(host, port, timeout=timeout)
         self._target = target or ProbeTarget()
 
@@ -340,16 +341,18 @@ class _BoundHTTPConnection(http.client.HTTPConnection):
 
 class _BoundHTTPSConnection(http.client.HTTPSConnection):
     def __init__(self, host: str, port: int | None = None, *, timeout: float = 5.0,
-                 target: ProbeTarget | None = None):
+                 target: ProbeTarget | None = None) -> None:
         super().__init__(host, port, timeout=timeout)
         self._target = target or ProbeTarget()
 
     def connect(self) -> None:
         sock = open_connection(self.host, self.port, self.timeout or 5.0, self._target)
-        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        context: ssl.SSLContext = self._context  # type: ignore[attr-defined]
+        self.sock = context.wrap_socket(sock, server_hostname=self.host)
 
 
-def _open_url(url: str, timeout: float, target: ProbeTarget | None):
+def _open_url(url: str, timeout: float,
+              target: ProbeTarget | None) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
     parsed = urlsplit(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError(f"unsupported URL {url!r}")
@@ -369,7 +372,8 @@ def _open_url(url: str, timeout: float, target: ProbeTarget | None):
     return conn, resp
 
 
-def _follow_redirects(url: str, timeout: float, target: ProbeTarget | None, max_redirects: int = 4):
+def _follow_redirects(url: str, timeout: float, target: ProbeTarget | None,
+                      max_redirects: int = 4) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse, str]:
     """Return (connection, response, final_url) after following redirects."""
     for _ in range(max_redirects + 1):
         conn, resp = _open_url(url, timeout, target)
@@ -393,10 +397,8 @@ def reachable(host: str, port: int, timeout: float = 1.0,
     try:
         return True
     finally:
-        try:
+        with contextlib.suppress(OSError):
             sock.close()
-        except OSError:
-            pass
 
 
 def interface_online(interface: str, timeout: float = 1.0) -> bool:
@@ -469,7 +471,8 @@ def download_mbps(n_bytes: int, time_limit: float, target: ProbeTarget | None = 
     return got * 8 / elapsed / 1e6
 
 
-def invoke_probe(probe_fn, *, interface: str | None = None, speed_test: bool = False) -> ProbeResult:
+def invoke_probe(probe_fn: Callable[..., ProbeResult], *, interface: str | None = None,
+                 speed_test: bool = False) -> ProbeResult:
     """Call a probe function, keeping compatibility with simple test/injected probes."""
     try:
         params = list(inspect.signature(probe_fn).parameters.values())
@@ -486,9 +489,10 @@ def invoke_probe(probe_fn, *, interface: str | None = None, speed_test: bool = F
     return probe_fn(speed_test=speed_test)
 
 
-def probe(endpoints=None, samples: int = 3, timeout: float = 0.8,
+def probe(endpoints: Sequence[tuple[str, int]] | None = None, samples: int = 3, timeout: float = 0.8,
           speed_test: bool = False, download_bytes: int = 500_000, download_limit: float = 2.0,
-          interface: str | None = None, ipv6_endpoints=None) -> ProbeResult:
+          interface: str | None = None,
+          ipv6_endpoints: Sequence[tuple[str, int]] | None = None) -> ProbeResult:
     """Probe the selected network. Finishes in under 10 seconds."""
     ts = time.time()
     target = resolve_target(interface)
