@@ -30,10 +30,11 @@ Last updated: 2026-12-22.
 | Static checks and dependency audit | Passed locally | `ruff` all checks passed; `mypy` strict on the 11 core modules (no issues); `pip_audit` reported no known vulnerabilities; `compileall` clean. |
 | Hashed lockfile install | Passed locally | Fresh Python 3.14 venv installed `--require-hashes -r requirements-dev.lock`, then passed tests, lint, mypy, and audit. Hosted CI on Python 3.12 and 3.14 has not run from this workstation. |
 | Executable build | Passed locally | `powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1`: 389 tests passed; built `dist\WifiPicker.exe` and `dist\wifipicker-cli.exe`. |
-| CLI read-only smoke on real Windows | Passed locally | Built `wifipicker-cli.exe --help`, `list`, and `aps` succeeded read-only with the native `wlanapi` backend (temp `LOCALAPPDATA`). |
+| CLI read-only smoke and probe on real Windows | Passed locally | Built `wifipicker-cli.exe --help`, `list`, `aps`, `snapshot`, and `probe --speed` succeeded with the native `wlanapi` backend (temp `LOCALAPPDATA`). The probe completed in 4.8 s with `ok=true`. |
+| Release workflow local dry-run | Passed locally | Version `v0.1.0` matched `pyproject.toml` and `wifipicker.__version__`; SHA-256 checksum generation and CLI `--help` smoke matched the workflow steps. Hosted release remains pending. |
 | Isolated GUI smoke | Passed on final build | Temp `LOCALAPPDATA` with manual/paused config; `dist\WifiPicker.exe` started on `wlanapi`, a second launch opened the `WifiPicker dashboard` window, and the smoke processes were stopped. No real `%LOCALAPPDATA%\WifiPicker` data was present or touched. |
-| Live switching, rollback, undo, emergency | Not run | Needs explicit approval, saved test networks, and hardware checklist below. |
-| Live `switch-gap` measurements | Not measured | Use the template below; no real switching has been performed yet. |
+| Live switching, rollback, undo, emergency | Not run | Needs explicit approval and a second saved network that is currently visible; only the current access point was visible during recon. |
+| Live `switch-gap` measurements | Not measured | Use the template below; requires a second visible saved test network. No real switching has been performed yet. |
 | Per-AP RSN security on live hardware | Not run | Unit-tested for RSN/WPA AKM parsing, per-BSS filtering, BSSID targeting, and evil-twin warnings. |
 | Saved-profile preservation on real switches | Not run | CLI snapshot/diff logic is unit-tested; verify order and modes around a real `switch-gap` or switch. |
 | IPv6-only network | Not run | Needs an IPv6-only test network. |
