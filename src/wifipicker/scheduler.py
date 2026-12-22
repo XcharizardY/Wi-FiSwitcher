@@ -9,13 +9,14 @@ from dataclasses import asdict
 
 from .config import MODES, Config
 from .decision import (Candidate, DecisionEngine, evil_twin_warnings, ineligible_reason,
-                       switch_and_verify)
+                       security_mismatch, switch_and_verify, visible_signal)
 from .history import History
 from .log import decision_log
 from .probe import ProbeResult, invoke_probe, probe
 from .scoring import network_score, recent_score, sample_quality
 from .steering import channel_congestion, steer_target
-from .wlan import CurrentConnection, Profile, VisibleNetwork, WlanError, find_bss
+from .wlan import (Bss, CurrentConnection, Profile, VisibleNetwork, WlanError, bss_security_problem,
+                   find_bss, is_secure_auth)
 
 log = logging.getLogger("wifipicker.scheduler")
 
@@ -736,12 +737,20 @@ class Scheduler(threading.Thread):
         # sweep rather than being treated as good for stale_after_s hours.
         return not last.ok and age >= min(self.cfg.stale_after_s, self.cfg.sweep_interval_s)
 
+    @staticmethod
+    def _safe_bss(profile: Profile, network: VisibleNetwork) -> Bss | None:
+        safe = [b for b in network.bsses if not bss_security_problem(profile, b)]
+        if network.bsses and not safe:
+            return None
+        return max(safe, key=lambda b: b.signal or 0, default=None)
+
     def _candidates(self, profiles: list[Profile], visible: list[VisibleNetwork], exclude: str) -> list[Candidate]:
         by_ssid: dict[str, list[VisibleNetwork]] = {}
         for n in visible:
             by_ssid.setdefault(n.ssid, []).append(n)
         result = []
         pinned = self.cfg.pinned_network if isinstance(self.cfg.pinned_network, str) else ""
+        supports_bssid = bool(getattr(self.wlan, "supports_bssid", False))
         for p in profiles:
             # Pinned networks are never automatic targets. This single filter covers
             # normal and emergency decisions, idle/emergency sweeps and stale selection.
@@ -750,8 +759,26 @@ class Scheduler(threading.Thread):
             nets = by_ssid.get(p.ssid, [])
             if ineligible_reason(p, nets, self.cfg):
                 continue
-            best_net = max(nets, key=lambda n: n.signal or 0)
-            result.append(Candidate(p, best_net, self._score(p.name, best_net.signal)))
+            best_net = best_bss = None
+            best_signal: int | None = None
+            for n in nets:
+                if security_mismatch(p, n) or not is_secure_auth(n.auth):
+                    continue
+                b = self._safe_bss(p, n)
+                if n.bsses and b is None:
+                    continue
+                signal = visible_signal(p, n)
+                rank = signal if signal is not None else -1
+                best_rank = best_signal if best_signal is not None else -1
+                if best_net is None or rank > best_rank:
+                    best_signal, best_net, best_bss = signal, n, b
+            if best_net is None:
+                continue
+            bssid = ""
+            if (supports_bssid and best_bss is not None and best_bss.bssid
+                    and any(bss_security_problem(p, b) for b in best_net.bsses)):
+                bssid = best_bss.bssid
+            result.append(Candidate(p, best_net, self._score(p.name, best_signal), bssid=bssid))
         return result
 
     def _warn_evil_twins(self, profiles, visible) -> None:
@@ -948,6 +975,7 @@ class Scheduler(threading.Thread):
         # while a recommendation waits on screen.
         target_profile = next((p for p in self._get_profiles(cur.interface, refresh=True)
                                if p.name == target), None)
+        target_bssid = ""
         if target_profile is None:
             eligible = "profile is no longer saved"
         elif self.cfg.pinned_network and target == self.cfg.pinned_network:
@@ -959,6 +987,11 @@ class Scheduler(threading.Thread):
             visible = self.wlan.visible_networks(cur.interface)
             nets = [n for n in visible if n.ssid == target_profile.ssid]
             eligible = ineligible_reason(target_profile, nets, self.cfg)
+            if not eligible and getattr(self.wlan, "supports_bssid", False):
+                all_bsses = [b for n in nets for b in n.bsses]
+                safe = [b for b in all_bsses if not bss_security_problem(target_profile, b)]
+                if any(bss_security_problem(target_profile, b) for b in all_bsses) and safe:
+                    target_bssid = max(safe, key=lambda b: b.signal or 0).bssid
         if eligible:
             self._clear_recommendation()
             self._emit_note(f"Recommendation is no longer eligible: {eligible}")
@@ -973,7 +1006,7 @@ class Scheduler(threading.Thread):
         outcome = switch_and_verify(
             self.wlan, cur.interface, cur.profile, target, old_score,
             self._probe, self.history, self.engine, connect=self._connect,
-            stop_check=self._stopping.is_set)
+            stop_check=self._stopping.is_set, target_bssid=target_bssid)
         if outcome.interrupted:
             self._defer_interrupted_return(cur.profile, target, cur.interface)
             self._emit(self._manual_status(cur, outcome.reason, "error"))
@@ -1255,7 +1288,7 @@ class Scheduler(threading.Thread):
                     outcome = switch_and_verify(
                         self.wlan, iface, cur.profile, target.profile.name, current_score,
                         self._probe, self.history, self.engine, connect=self._connect,
-                        stop_check=self._stopping.is_set)
+                        stop_check=self._stopping.is_set, target_bssid=target.bssid)
                     status["note"] = outcome.reason
                     decision_info["will_switch"] = True
                     if outcome.interrupted:
@@ -1294,7 +1327,7 @@ class Scheduler(threading.Thread):
                     outcome = switch_and_verify(
                         self.wlan, iface, cur.profile, target.profile.name, current_score,
                         self._probe, self.history, self.engine, connect=self._connect,
-                        stop_check=self._stopping.is_set)
+                        stop_check=self._stopping.is_set, target_bssid=target.bssid)
                     status["note"] = outcome.reason
                     decision_info["will_switch"] = True
                     if outcome.interrupted:
@@ -1395,7 +1428,7 @@ class Scheduler(threading.Thread):
                 interrupted = True
                 break
             decision_log.info("%s sweep: testing %s", "emergency" if emergency else "idle", name)
-            if not self._connect(name, iface):
+            if not self._connect(name, iface, bssid=c.bssid or None):
                 if self._stopping.is_set():
                     interrupted = True
                     break
@@ -1428,7 +1461,8 @@ class Scheduler(threading.Thread):
         accepted = best is not None and (best.score > 0 if emergency
                                          else best.score >= self.engine.required_score(origin_score))
         if accepted:
-            connected = on_name == best.profile.name or self._connect(best.profile.name, iface)
+            connected = (on_name == best.profile.name
+                         or self._connect(best.profile.name, iface, bssid=best.bssid or None))
             if self._stopping.is_set():
                 self._defer_interrupted_return(origin, best.profile.name, iface)
                 label = "Emergency test" if emergency else "Idle test"

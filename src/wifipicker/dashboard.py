@@ -669,7 +669,8 @@ class DashboardWindow(QDialog):
         headers = ["SSID", "BSSID", "Signal", "Band", "Channel", "Width", "PHY",
                    "Max theoretical rate", "Vendor / model", "Features",
                    "Advertised channel utilization", "Stations",
-                   "Congestion (visible BSSIDs)", "Measured probe quality", "Saved profile"]
+                   "Congestion (visible BSSIDs)", "Measured probe quality", "Saved profile",
+                   "AP security"]
         self.aps_table = QTableWidget(0, len(headers))
         self.aps_table.setHorizontalHeaderLabels(headers)
         self._configure_table(self.aps_table, "Individual access points", default_width=110)
@@ -1296,6 +1297,7 @@ class DashboardWindow(QDialog):
                     f"{channel_util}%" if channel_util is not None else "—",
                     str(stations) if stations is not None else "—",
                     str(congestion), measured_text, profile_text,
+                    str(bss.get("auth") or "—"),
                 ]
                 ap_source.append({
                     "key": bssid.lower() or f"{ssid}|{band}|{channel}",
@@ -1310,7 +1312,7 @@ class DashboardWindow(QDialog):
                         vendor_model.lower(), features_text.lower(),
                         _sort_number(channel_util), _sort_number(stations),
                         _sort_number(congestion), _sort_number(measured),
-                        profile_text.lower(),
+                        profile_text.lower(), str(bss.get("auth") or "").lower(),
                     ],
                 })
         self._ap_source = ap_source

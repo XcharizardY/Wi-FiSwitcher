@@ -39,6 +39,7 @@ def _full_snapshot():
                  "rssi_dbm": -55, "width_mhz": 80, "phy": "Wi-Fi 6", "max_rate_mbps": 1201.0,
                  "vendor": "Acme", "model": "AP-1", "features": ["802.11k", "802.11r"],
                  "channel_utilization": 30, "station_count": 5, "bssid_congestion": 7,
+                 "auth": "WPA2-Personal",
                  "measured_quality": 77.0, "measured_at": TS, "measured_ok": True},
                 {"bssid": "aa:bb:cc:dd:ee:02", "signal": 60, "band": "5 GHz", "channel": "36",
                  "rssi_dbm": -70, "measured_quality": 0.0, "measured_at": TS - 10,
@@ -243,7 +244,8 @@ def test_dashboard_renders_snapshot_tables_and_events(qapp):
         assert first[7] == "1201.0 Mbps" and first[8] == "Acme AP-1"
         assert first[9] == "802.11k/802.11r" and first[10] == "30%"
         assert first[11] == "5" and first[12] == "7" and first[13] == "77"
-        assert first[14] == "Home"
+        assert first[14] == "Home" and first[15] == "WPA2-Personal"
+        assert window.aps_table.horizontalHeaderItem(15).text() == "AP security"
         second = rows["aa:bb:cc:dd:ee:02"]
         assert second[12] == "3" and second[13] == "0 (failed)" and second[5] == "—"
         office = rows["bb:bb:bb:bb:bb:01"]

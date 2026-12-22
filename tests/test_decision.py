@@ -1,6 +1,6 @@
 from wifipicker.config import Config
 from wifipicker.decision import (Candidate, DecisionEngine, evil_twin_warnings, ineligible_reason,
-                                 switch_and_verify)
+                                 switch_and_verify, visible_signal)
 from wifipicker.history import History
 from wifipicker.probe import ProbeResult
 from wifipicker.wlan import Bss, CurrentConnection, Profile, VisibleNetwork
@@ -350,3 +350,75 @@ def test_switch_and_verify_shutdown_during_rollback_marks_interrupted():
     assert out.final_profile == "Office" and wlan.calls == ["Office", "Home"]
     assert len(history.recent("Office")) == 1 and not history.recent("Office")[0].ok
     assert e._failed_until == {} and e.last_switch is None
+
+
+def test_per_bss_weaker_security_is_excluded_from_signal_and_eligibility():
+    profile = prof("Home", "WPA3-Personal")
+    network = VisibleNetwork("Home", "WPA3-Personal", "CCMP", [
+        Bss("aa", 95, auth="WPA2-Personal"),
+        Bss("bb", 60, auth="WPA3-Personal"),
+    ])
+    assert visible_signal(profile, network) == 60
+    assert ineligible_reason(profile, [network], Config()) is None
+
+    only_weak = VisibleNetwork("Home", "WPA3-Personal", "CCMP", [
+        Bss("aa", 95, auth="WPA2-Personal"),
+    ])
+    assert ineligible_reason(profile, [only_weak], Config()) == \
+        "visible security type differs from saved profile"
+    assert visible_signal(profile, only_weak) is None
+
+    mixed_weak_safe = VisibleNetwork("Home", "WPA3-Personal", "CCMP", [
+        Bss("aa", 99, auth="WPA2-Personal"),
+        Bss("bb", 5, auth="WPA3-Personal"),
+    ])
+    assert ineligible_reason(profile, [mixed_weak_safe], Config(min_signal=20)) == "weak signal"
+
+
+def test_ineligible_reason_rejects_weaker_same_class_network():
+    profile = prof("Home", "WPA3-Personal")
+    assert ineligible_reason(profile, [net("Home", "WPA2-Personal")], Config())
+
+
+def test_evil_twin_warning_flags_weaker_same_ssid_ap():
+    profile = prof("Home", "WPA3-Personal")
+    network = VisibleNetwork("Home", "WPA3-Personal", "CCMP", [
+        Bss("aa:bb:cc:dd:ee:01", 90, auth="WPA3-Personal"),
+        Bss("aa:bb:cc:dd:ee:02", 95, auth="WPA2-Personal"),
+    ])
+    warnings = evil_twin_warnings([profile], [network])
+    assert len(warnings) == 1
+    assert "aa:bb:cc:dd:ee:02" in warnings[0]
+    assert "WPA2-Personal" in warnings[0] and "fake copy" in warnings[0]
+
+
+class BssidWlan(FakeWlan):
+    def __init__(self, current="Home", fail=()):
+        super().__init__(current, fail)
+        self.bssid_calls = []
+
+    def connect(self, profile, interface, timeout=20.0, bssid=None):
+        if bssid is not None:
+            self.bssid_calls.append((profile, bssid))
+        return super().connect(profile, interface, timeout)
+
+
+def test_switch_and_verify_targets_safe_bssid_only_for_target():
+    e, _ = engine()
+    wlan, history = BssidWlan(), History(":memory:")
+    good = lambda speed_test=False: ProbeResult(0, True, 20, 1, 0, 100, False)  # noqa: E731
+    out = switch_and_verify(wlan, "Wi-Fi", "Home", "Office", 30, good, history, e,
+                            connect=wlan.connect, target_bssid="bb:bb:bb:bb:bb:01")
+    assert out.switched and wlan.on == "Office"
+    assert wlan.bssid_calls == [("Office", "bb:bb:bb:bb:bb:01")]
+
+
+def test_switch_and_verify_rolls_back_without_target_bssid():
+    e, _ = engine()
+    wlan, history = BssidWlan(), History(":memory:")
+    bad = lambda speed_test=False: ProbeResult(0, True, 290, 50, 0.4, 1, False)  # noqa: E731
+    out = switch_and_verify(wlan, "Wi-Fi", "Home", "Office", 50, bad, history, e,
+                            connect=wlan.connect, target_bssid="bb:bb:bb:bb:bb:01")
+    assert out.rolled_back and wlan.on == "Home"
+    assert wlan.bssid_calls == [("Office", "bb:bb:bb:bb:bb:01")]
+    assert wlan.calls == ["Office", "Home"]

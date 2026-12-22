@@ -39,6 +39,35 @@ def is_secure_auth(auth: str) -> bool:
     return "WPA2" in a or "WPA3" in a
 
 
+_SECURITY_RANK = {"open": 0, "legacy": 1, "personal": 2, "enterprise": 3}
+
+
+def security_rank(auth: str) -> int:
+    """Rank an authentication label from weakest to strongest; empty/unknown is -1."""
+    text = (auth or "").strip()
+    if not text:
+        return -1
+    kind = auth_class(text)
+    a = text.upper()
+    rank = _SECURITY_RANK.get(kind, 1)
+    if kind in ("personal", "enterprise") and "WPA3" in a:
+        rank += 1
+    if "192" in a:
+        rank += 1
+    if kind == "open" and "OWE" in a:
+        rank = 1
+    return rank
+
+
+def weaker_security(expected: str, actual: str) -> bool:
+    """True when actual is a different security class or weaker than expected (empty = unknown)."""
+    if not expected or not actual:
+        return False
+    if auth_class(actual) != auth_class(expected):
+        return True
+    return security_rank(actual) < security_rank(expected)
+
+
 @dataclass(frozen=True)
 class Profile:
     name: str
@@ -66,6 +95,15 @@ class Bss:
     features: tuple[str, ...] = ()
     channel_utilization: int | None = None
     station_count: int | None = None
+    auth: str = ""
+
+
+def bss_security_problem(profile: Profile, bss: Bss) -> bool:
+    """True when this AP's security differs from or is weaker than every auth the profile accepts."""
+    actual = (bss.auth or "").strip()
+    if not actual or not profile.auth:
+        return False
+    return all(weaker_security(expected, actual) for expected in profile.auth)
 
 
 @dataclass

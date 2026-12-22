@@ -5,7 +5,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
 from .config import Config
-from .wlan import CurrentConnection, VisibleNetwork
+from .wlan import CurrentConnection, VisibleNetwork, weaker_security
 
 _BAND_RANK = {"5 GHz": 0, "6 GHz": 0, "2.4 GHz": 1}
 
@@ -64,6 +64,10 @@ def steer_target(current: CurrentConnection, visible: list[VisibleNetwork], cfg:
     if current_quality is None:
         current_quality = quality_map.get(here)
     counts = channel_congestion(visible)
+    expected_auth = (current.auth or "").strip()
+    if not expected_auth:
+        expected_auth = next((net.auth for net in visible
+                              if net.ssid == current.ssid and net.auth), "")
     best_key: tuple | None = None
     best: SteerTarget | None = None
     for net in visible:
@@ -74,6 +78,8 @@ def steer_target(current: CurrentConnection, visible: list[VisibleNetwork], cfg:
             if not bssid or bssid == here or bssid in excluded or bssid in failed_set:
                 continue
             if bss.signal is None:
+                continue
+            if weaker_security(expected_auth, bss.auth):
                 continue
             if int(bss.signal) - int(current.signal) < cfg.steer_signal_gap:
                 continue

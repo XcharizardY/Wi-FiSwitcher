@@ -13,7 +13,7 @@ from ctypes import (POINTER, Structure, byref, c_int32, c_size_t, c_ubyte, c_uin
 from dataclasses import dataclass
 
 from .wlan import (Bss, CurrentConnection, Profile, VisibleNetwork, WlanClient, WlanError, _safe_arg,
-                   has_usable_address)
+                   has_usable_address, security_rank)
 
 log = logging.getLogger("wifipicker.wlan")
 
@@ -63,6 +63,15 @@ EXT_ID_EHT_OPERATION = 106
 EXT_ID_EHT_CAPABILITIES = 108
 WPS_OUI = b"\x00\x50\xf2"
 WPS_TYPE = 4
+WPA_OUI = b"\x00\x50\xf2"
+WPA_IE_TYPE = 1
+RSN_OUI = b"\x00\x0f\xac"
+AKM_ENTERPRISE = frozenset({1, 3, 5, 11, 12, 13, 14, 15, 16, 17, 20, 21})
+AKM_PSK = frozenset({2, 4, 6})
+AKM_SAE = frozenset({8, 9, 24, 25})
+AKM_OWE = frozenset({18, 19})
+AKM_ENTERPRISE_WPA3 = frozenset({11, 12, 13, 15, 17, 20, 21})
+AKM_ENTERPRISE_192 = frozenset({11, 12})
 MAX_IE_BLOB = 2324
 BSS_ENTRY_ALIGN = 8
 MAX_BSS_ITEMS = 1024
@@ -241,6 +250,7 @@ class ApIeInfo:
     channel_utilization: int | None = None
     station_count: int | None = None
     generation: str = ""
+    auth: str = ""
 
 
 def phy_label(phy_type: int) -> str:
@@ -315,6 +325,79 @@ def _wps_vendor_model(payload: bytes) -> tuple[str, str] | None:
     return vendor, name or number
 
 
+def _suite_auth(suites: list[tuple[bytes, int]], *, wpa1: bool = False) -> str:
+    kinds: set[str] = set()
+    enterprise: set[int] = set()
+    suite_oui = WPA_OUI if wpa1 else RSN_OUI
+    for oui, kind in suites:
+        if oui != suite_oui:
+            continue
+        if wpa1:
+            if kind == 1:
+                enterprise.add(kind)
+            elif kind == 2:
+                kinds.add("psk")
+            continue
+        if kind in AKM_SAE:
+            kinds.add("sae")
+        elif kind in AKM_PSK:
+            kinds.add("psk")
+        elif kind in AKM_OWE:
+            kinds.add("owe")
+        elif kind in AKM_ENTERPRISE:
+            enterprise.add(kind)
+    if wpa1:
+        if "psk" in kinds:
+            return "WPA-Personal"
+        if enterprise:
+            return "WPA-Enterprise"
+        return ""
+    if enterprise:
+        if enterprise & AKM_ENTERPRISE_192:
+            return "WPA3-Enterprise 192-bit"
+        if enterprise & AKM_ENTERPRISE_WPA3:
+            return "WPA3-Enterprise"
+        return "WPA2-Enterprise"
+    if "sae" in kinds and "psk" in kinds:
+        return "WPA2/WPA3-Personal"
+    if "sae" in kinds:
+        return "WPA3-Personal"
+    if "psk" in kinds:
+        return "WPA2-Personal"
+    if "owe" in kinds:
+        return "OWE"
+    return ""
+
+
+def _rsn_auth(payload: bytes, *, wpa1: bool = False) -> str:
+    """Parse RSN (or WPA vendor) AKM suites; the payload starts at the version field."""
+    if len(payload) < 8 or int.from_bytes(payload[0:2], "little") != 1:
+        return ""
+    offset = 6  # version + group cipher suite
+    pairwise_count = int.from_bytes(payload[offset:offset + 2], "little")
+    offset += 2
+    if pairwise_count > (len(payload) - offset) // 4:
+        return ""
+    offset += pairwise_count * 4
+    if len(payload) < offset + 2:
+        return ""
+    akm_count = int.from_bytes(payload[offset:offset + 2], "little")
+    offset += 2
+    if akm_count > (len(payload) - offset) // 4:
+        return ""
+    suites = []
+    for i in range(akm_count):
+        start = offset + i * 4
+        suites.append((payload[start:start + 3], payload[start + 3]))
+    return _suite_auth(suites, wpa1=wpa1)
+
+
+def _wpa_vendor_auth(payload: bytes) -> str:
+    if len(payload) < 6 or payload[:4] != WPA_OUI + bytes([WPA_IE_TYPE]):
+        return ""
+    return _rsn_auth(payload[4:], wpa1=True)
+
+
 def parse_ies(blob: bytes) -> ApIeInfo:
     width: int | None = None
     ht = vht = he = eht = False
@@ -324,11 +407,22 @@ def parse_ies(blob: bytes) -> ApIeInfo:
     stations: int | None = None
     has_rm = has_mdie = False
     bss_transition = False
+    auth = ""
+    saw_security = False
     for eid, payload in iter_ies(blob):
         if eid == EID_VENDOR_SPECIFIC:
             wps = _wps_vendor_model(payload)
             if wps is not None and not (vendor or model):
                 vendor, model = wps
+            if payload[:4] == WPA_OUI + bytes([WPA_IE_TYPE]):
+                saw_security = True
+                if not auth:
+                    auth = _wpa_vendor_auth(payload)
+        elif eid == EID_RSN:
+            saw_security = True
+            parsed_auth = _rsn_auth(payload)
+            if parsed_auth:
+                auth = parsed_auth
         elif eid == EID_EXTENSION and payload:
             ext = payload[0]
             if ext in (EXT_ID_HE_CAPABILITIES, EXT_ID_HE_OPERATION):
@@ -368,8 +462,11 @@ def parse_ies(blob: bytes) -> ApIeInfo:
         features.append("802.11r")
     generation = ("Wi-Fi 7 (802.11be)" if eht else "Wi-Fi 6 (802.11ax)" if he
                   else "Wi-Fi 5 (802.11ac)" if vht else "Wi-Fi 4 (802.11n)" if ht else "")
+    if not auth and blob and not saw_security:
+        auth = "Open"
     return ApIeInfo(width_mhz=width, vendor=vendor, model=model, features=tuple(features),
-                    channel_utilization=utilization, station_count=stations, generation=generation)
+                    channel_utilization=utilization, station_count=stations, generation=generation,
+                    auth=auth)
 
 
 def _align_up(value: int, alignment: int) -> int:
@@ -451,9 +548,14 @@ def to_networks(available, bss_entries) -> list[VisibleNetwork]:
     nets: dict[str, VisibleNetwork] = {}
     for a in available:
         ssid = ssid_text(a.dot11Ssid)
-        if not ssid or int(a.dot11BssType) != BSS_TYPE_INFRASTRUCTURE or ssid in nets:
+        if not ssid or int(a.dot11BssType) != BSS_TYPE_INFRASTRUCTURE:
             continue
-        nets[ssid] = VisibleNetwork(ssid=ssid, auth=auth_label(a.dot11DefaultAuthAlgorithm))
+        auth = auth_label(a.dot11DefaultAuthAlgorithm)
+        existing = nets.get(ssid)
+        if existing is None:
+            nets[ssid] = VisibleNetwork(ssid=ssid, auth=auth)
+        elif security_rank(auth) > security_rank(existing.auth):
+            existing.auth = auth
     for item in bss_entries:
         if isinstance(item, tuple):
             b, ie_data = item
@@ -475,7 +577,10 @@ def to_networks(available, bss_entries) -> list[VisibleNetwork]:
             width_mhz=info.width_mhz, phy=phy, max_rate_mbps=rate_set_max_mbps(b.wlanRateSet),
             vendor=info.vendor, model=info.model, features=info.features,
             channel_utilization=info.channel_utilization, station_count=info.station_count,
+            auth=info.auth,
         ))
+        if info.auth and security_rank(info.auth) > security_rank(net.auth):
+            net.auth = info.auth
     return list(nets.values())
 
 
@@ -517,6 +622,18 @@ def _items(list_ptr, list_type, item_type, limit: int = MAX_WLAN_ITEMS):
     return (item_type * n).from_address(ctypes.addressof(list_ptr.contents) + list_type.Items.offset)
 
 
+EXPECTED_SIZES = {WLAN_INTERFACE_INFO: 532, WLAN_CONNECTION_ATTRIBUTES: 604, WLAN_AVAILABLE_NETWORK: 628,
+                  WLAN_BSS_ENTRY: 360, WLAN_PROFILE_INFO: 516, DOT11_BSSID_LIST: 20}
+
+
+def validate_struct_layout() -> None:
+    """Raise WlanError instead of crashing at import time (and keep working under python -O)."""
+    mismatches = [f"{t.__name__} is {sizeof(t)}, expected {n}"
+                  for t, n in EXPECTED_SIZES.items() if sizeof(t) != n]
+    if mismatches:
+        raise WlanError("WLAN structure layout mismatch: " + "; ".join(mismatches))
+
+
 class NativeWlanClient(WlanClient):
     backend = "wlanapi"
     supports_bssid = True
@@ -527,6 +644,7 @@ class NativeWlanClient(WlanClient):
                          online_check=online_check, monotonic=monotonic)
         if sys.platform != "win32":
             raise WlanError("wlanapi is only available on Windows")
+        validate_struct_layout()
         self._api = ctypes.WinDLL("wlanapi.dll")
         self._ip = ctypes.WinDLL("iphlpapi.dll")
         self._lock = threading.RLock()
@@ -693,8 +811,3 @@ def create_client() -> WlanClient:
         except (OSError, WlanError, AttributeError):
             log.warning("wlanapi unavailable, falling back to netsh", exc_info=True)
     return WlanClient()
-
-
-EXPECTED_SIZES = {WLAN_INTERFACE_INFO: 532, WLAN_CONNECTION_ATTRIBUTES: 604, WLAN_AVAILABLE_NETWORK: 628,
-                  WLAN_BSS_ENTRY: 360, WLAN_PROFILE_INFO: 516, DOT11_BSSID_LIST: 20}
-assert all(sizeof(t) == n for t, n in EXPECTED_SIZES.items()), "WLAN structure layout mismatch"

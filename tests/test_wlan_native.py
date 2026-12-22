@@ -498,3 +498,154 @@ def test_to_networks_includes_ap_metadata_and_6ghz_phyname():
     eht_ie = _ie(native.EID_EXTENSION, bytes([native.EXT_ID_EHT_CAPABILITIES]))
     [net] = native.to_networks([avail], [(eht_entry, eht_ie)])
     assert net.bsses[0].phy == "Wi-Fi 7 (802.11be)" and net.bsses[0].width_mhz is None
+
+def _suite_ie(eid: int, akm=(), *, pairwise=(4,), group=4, oui: bytes | None = None,
+              version: int = 1) -> bytes:
+    suite_oui = native.RSN_OUI if oui is None else oui
+    body = (
+        version.to_bytes(2, "little")
+        + suite_oui + bytes([group])
+        + len(pairwise).to_bytes(2, "little")
+        + b"".join(suite_oui + bytes([p]) for p in pairwise)
+        + len(akm).to_bytes(2, "little")
+        + b"".join(suite_oui + bytes([a]) for a in akm)
+    )
+    return _ie(eid, body)
+
+
+def _rsn_ie(akm=(), **kwargs) -> bytes:
+    return _suite_ie(native.EID_RSN, akm, **kwargs)
+
+
+def _wpa_ie(akm=()) -> bytes:
+    body = (native.WPA_OUI + bytes([native.WPA_IE_TYPE])
+            + (1).to_bytes(2, "little")
+            + native.WPA_OUI + bytes([2])
+            + (1).to_bytes(2, "little") + native.WPA_OUI + bytes([2])
+            + len(akm).to_bytes(2, "little")
+            + b"".join(native.WPA_OUI + bytes([a]) for a in akm))
+    return _ie(native.EID_VENDOR_SPECIFIC, body)
+
+
+def _avail_network(ssid: str, auth_algorithm: int):
+    avail = native.WLAN_AVAILABLE_NETWORK()
+    _fill_ssid(avail.dot11Ssid, ssid)
+    avail.dot11BssType = native.BSS_TYPE_INFRASTRUCTURE
+    avail.dot11DefaultAuthAlgorithm = auth_algorithm
+    return avail
+
+
+@pytest.mark.parametrize("akm, expected", [
+    ([2], "WPA2-Personal"),
+    ([4], "WPA2-Personal"),
+    ([6], "WPA2-Personal"),
+    ([8], "WPA3-Personal"),
+    ([9], "WPA3-Personal"),
+    ([24], "WPA3-Personal"),
+    ([2, 8], "WPA2/WPA3-Personal"),
+    ([1], "WPA2-Enterprise"),
+    ([5], "WPA2-Enterprise"),
+    ([11], "WPA3-Enterprise 192-bit"),
+    ([12], "WPA3-Enterprise 192-bit"),
+    ([20], "WPA3-Enterprise"),
+    ([18], "OWE"),
+])
+def test_parse_ies_rsn_akm_classification(akm, expected):
+    assert native.parse_ies(_rsn_ie(akm)).auth == expected
+
+
+def test_parse_ies_vendor_wpa_open_and_unknown_security():
+    assert native.parse_ies(_wpa_ie([2])).auth == "WPA-Personal"
+    assert native.parse_ies(_wpa_ie([1])).auth == "WPA-Enterprise"
+    open_blob = _ie(native.EID_SSID, b"Home") + _ie(native.EID_EXTENSION,
+                                                   bytes([native.EXT_ID_HE_CAPABILITIES]))
+    assert native.parse_ies(open_blob).auth == "Open"
+    assert native.parse_ies(b"").auth == ""
+    assert native.parse_ies(_ie(native.EID_RSN, b"\x01\x00" + b"\x00" * 6)).auth == ""
+    assert native.parse_ies(_rsn_ie([2], version=2)).auth == ""
+    unknown_oui = _rsn_ie([2], oui=b"\x00\x11\x22")
+    assert native.parse_ies(unknown_oui).auth == ""
+    # A valid RSN element takes precedence over a legacy WPA vendor element.
+    both = _wpa_ie([2]) + _rsn_ie([8])
+    assert native.parse_ies(both).auth == "WPA3-Personal"
+
+
+def test_parse_ies_rejects_truncated_and_oversized_rsn_counts():
+    version_group = (1).to_bytes(2, "little") + native.RSN_OUI + bytes([4])
+    no_pairwise = _ie(native.EID_RSN, version_group)
+    assert native.parse_ies(no_pairwise).auth == ""
+    bad_pairwise = _ie(native.EID_RSN, version_group + (99).to_bytes(2, "little"))
+    assert native.parse_ies(bad_pairwise).auth == ""
+    pairwise = native.RSN_OUI + bytes([4])
+    bad_akm = _ie(native.EID_RSN, version_group + (1).to_bytes(2, "little") + pairwise
+                  + (99).to_bytes(2, "little"))
+    assert native.parse_ies(bad_akm).auth == ""
+    one_akm_short = _ie(native.EID_RSN, version_group + (0).to_bytes(2, "little")
+                        + (1).to_bytes(2, "little") + native.RSN_OUI + bytes([2])[:-1])
+    assert native.parse_ies(one_akm_short).auth == ""
+
+
+def test_to_networks_sets_per_bss_auth_and_upgrades_network_auth():
+    avail = _avail_network("Home", 7)
+    strong = _bss_entry("Home", [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 1], -40, 90, 5180000)
+    weak = _bss_entry("Home", [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 2], -30, 95, 5180000)
+    [net] = native.to_networks([avail], [(strong, _rsn_ie([8])), (weak, _rsn_ie([2]))])
+    assert net.auth == "WPA3-Personal"
+    assert [b.auth for b in net.bsses] == ["WPA3-Personal", "WPA2-Personal"]
+
+
+def test_to_networks_keeps_strongest_duplicate_available_auth_and_flags_open_bss():
+    open_entry = _avail_network("Home", 1)
+    secure_entry = _avail_network("Home", 7)
+    [net] = native.to_networks([open_entry, secure_entry], [])
+    assert net.auth == "WPA2-Personal"
+    rogue = _bss_entry("Home", [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 3], -35, 90, 5180000)
+    [net] = native.to_networks(
+        [secure_entry],
+        [(rogue, _ie(native.EID_SSID, b"Home"))],
+    )
+    assert net.auth == "WPA2-Personal"
+    assert net.bsses[0].auth == "Open"
+
+
+def test_validate_struct_layout_raises_wlan_error(monkeypatch):
+    monkeypatch.setitem(native.EXPECTED_SIZES, native.DOT11_BSSID_LIST, 999)
+    with pytest.raises(WlanError, match="DOT11_BSSID_LIST is 20, expected 999"):
+        native.validate_struct_layout()
+
+
+def test_native_init_validates_layout_before_loading_dll(monkeypatch):
+    monkeypatch.setitem(native.EXPECTED_SIZES, native.DOT11_BSSID_LIST, 999)
+    monkeypatch.setattr(native.sys, "platform", "win32")
+    monkeypatch.setattr(native.ctypes, "WinDLL", lambda *a, **k: pytest.fail("loaded DLL"))
+    with pytest.raises(WlanError, match="layout mismatch"):
+        native.NativeWlanClient()
+
+
+def test_create_client_falls_back_to_netsh_on_layout_mismatch(monkeypatch):
+    monkeypatch.setattr(native.sys, "platform", "win32")
+    monkeypatch.setitem(native.EXPECTED_SIZES, native.DOT11_BSSID_LIST, 999)
+    client = native.create_client()
+    assert client.backend == "netsh" and client.supports_bssid is False
+
+
+def test_optimized_python_imports_and_falls_back_on_layout_mismatch():
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    source = str(Path(__file__).resolve().parents[1] / "src")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = source
+    code = (
+        "import sys\n"
+        "from wifipicker import wlan_native as n\n"
+        "n.sys.platform = 'win32'\n"
+        "n.EXPECTED_SIZES[n.DOT11_BSSID_LIST] = 999\n"
+        "print(n.create_client().backend)\n"
+    )
+    result = subprocess.run([sys.executable, "-O", "-c", code], capture_output=True, text=True,
+                            env=env, timeout=60, check=False)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "netsh"

@@ -8,7 +8,8 @@ from .config import Config
 from .log import decision_log
 from .probe import ProbeResult, invoke_probe
 from .scoring import recent_score, sample_quality
-from .wlan import Profile, VisibleNetwork, auth_class, is_secure_auth
+from .wlan import (Profile, VisibleNetwork, bss_security_problem, is_secure_auth,
+                   weaker_security)
 
 
 @dataclass
@@ -16,6 +17,7 @@ class Candidate:
     profile: Profile
     network: VisibleNetwork
     score: float | None
+    bssid: str = ""
 
 
 @dataclass
@@ -36,18 +38,39 @@ class SwitchOutcome:
 
 
 def security_mismatch(profile: Profile, network: VisibleNetwork) -> bool:
-    return auth_class(network.auth) not in {auth_class(a) for a in profile.auth}
+    if not network.auth or not profile.auth:
+        return False
+    return all(weaker_security(expected, network.auth) for expected in profile.auth)
+
+
+def visible_signal(profile: Profile, network: VisibleNetwork) -> int | None:
+    """Strongest signal among this network's APs whose security matches the profile."""
+    if not network.bsses:
+        return network.signal
+    values = [b.signal for b in network.bsses
+              if b.signal is not None and not bss_security_problem(profile, b)]
+    return max(values) if values else None
 
 
 def evil_twin_warnings(profiles: list[Profile], visible: list[VisibleNetwork]) -> list[str]:
     warnings = []
     for p in profiles:
         for n in visible:
-            if n.ssid == p.ssid and security_mismatch(p, n):
+            if n.ssid != p.ssid:
+                continue
+            if security_mismatch(p, n):
                 warnings.append(
                     f'"{n.ssid}" is visible with {n.auth or "unknown"} security, but your saved profile uses '
                     f'{"/".join(p.auth) or "unknown"}. It may be a fake copy of the network.'
                 )
+                continue
+            for bss in n.bsses:
+                if bss_security_problem(p, bss):
+                    warnings.append(
+                        f'Access point {bss.bssid} for "{n.ssid}" advertises {bss.auth} security, '
+                        f'which is weaker than or different from your saved profile '
+                        f'({"/".join(p.auth) or "unknown"}). It may be a fake copy of the network.'
+                    )
     return warnings
 
 
@@ -60,9 +83,12 @@ def ineligible_reason(profile: Profile, networks: list[VisibleNetwork], cfg: Con
         return "saved profile is not WPA2/WPA3"
     if not networks:
         return "not visible"
-    if any(security_mismatch(profile, n) or not is_secure_auth(n.auth) for n in networks):
+    usable = [n for n in networks
+              if not security_mismatch(profile, n) and is_secure_auth(n.auth)
+              and not (n.bsses and all(bss_security_problem(profile, b) for b in n.bsses))]
+    if not usable:
         return "visible security type differs from saved profile"
-    if max((n.signal or 0) for n in networks) < cfg.min_signal:
+    if max((visible_signal(profile, n) or 0) for n in usable) < cfg.min_signal:
         return "weak signal"
     return None
 
@@ -140,7 +166,7 @@ def _actual_profile(wlan, interface: str, fallback: str = "") -> str:
 
 def switch_and_verify(wlan, interface: str, old_profile: str, target_profile: str, old_score: float,
                        probe_fn, history, engine: DecisionEngine, connect=None,
-                      stop_check=None) -> SwitchOutcome:
+                      stop_check=None, target_bssid: str = "") -> SwitchOutcome:
     """Connect to the winner, probe it on the same adapter, and roll back if it is worse."""
     connect = connect or wlan.connect
     stopping = (lambda: bool(stop_check())) if stop_check is not None else (lambda: False)
@@ -156,7 +182,9 @@ def switch_and_verify(wlan, interface: str, old_profile: str, target_profile: st
     if stopping():
         return interrupted(f"Switch to {target_profile} cancelled; still on {old_profile}",
                            final_profile=old_profile)
-    if not connect(target_profile, interface):
+    joined = (connect(target_profile, interface, bssid=target_bssid) if target_bssid
+              else connect(target_profile, interface))
+    if not joined:
         if stopping():
             return interrupted(
                 f"Switch to {target_profile} interrupted; return to {old_profile} deferred to quit cleanup",

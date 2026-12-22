@@ -145,3 +145,30 @@ def test_advertised_utilization_and_station_count_break_ties():
     target = steer_target(_current(signal=30), [_net("Home", Bss("aa", 30, "36", "5 GHz"), bb, cc)],
                           Config())
     assert target.bssid == "cc" and target.evidence == "advertised utilization 10%"
+
+
+def test_steering_skips_weaker_security_access_points():
+    visible = [_net("Home",
+                    Bss("aa", 50, auth="WPA2-Personal"),
+                    Bss("rogue", 99, auth="Open"),
+                    Bss("strong", 80, auth="WPA2-Personal"))]
+    assert steer_target(_current(signal=40), visible, Config()).bssid == "strong"
+
+    cur = CurrentConnection("Wi-Fi", "connected", "Home", "aa", "WPA3-Personal", 50, "Home")
+    visible = [_net("Home",
+                    Bss("aa", 50, auth="WPA3-Personal"),
+                    Bss("weak", 99, auth="WPA2-Personal"),
+                    Bss("ok", 70, auth="WPA2/WPA3-Personal"))]
+    assert steer_target(cur, visible, Config()).bssid == "ok"
+    visible[0].bsses = [Bss("aa", 50, auth="WPA3-Personal"),
+                        Bss("weak", 99, auth="WPA2-Personal")]
+    assert steer_target(cur, visible, Config()) is None
+
+
+def test_steering_uses_visible_network_auth_when_current_auth_missing():
+    cur = CurrentConnection("Wi-Fi", "connected", "Home", "aa", "", 50, "Home")
+    visible = [_net("Home",
+                    Bss("aa", 50, auth="WPA2-Personal"),
+                    Bss("rogue", 99, auth="Open"),
+                    Bss("strong", 75, auth="WPA2-Personal"))]
+    assert steer_target(cur, visible, Config()).bssid == "strong"

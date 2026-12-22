@@ -6,9 +6,11 @@ import pytest
 
 from wifipicker import wlan as wlan_module
 from wifipicker.probe import ProbeTarget
-from wifipicker.wlan import (WlanClient, WlanError, _usable_address, auth_class, find_bss,
-                             has_ipv4, has_usable_address, internet_reachable, parse_interfaces,
-                             parse_networks, parse_profile_detail, parse_profile_names)
+from wifipicker.wlan import (Bss, Profile, WlanClient, WlanError, _usable_address, auth_class,
+                             bss_security_problem, find_bss, has_ipv4, has_usable_address,
+                             internet_reachable, parse_interfaces, parse_networks,
+                             parse_profile_detail, parse_profile_names, security_rank,
+                             weaker_security)
 
 INTERFACES = """
 There is 1 interface on the system:
@@ -408,3 +410,36 @@ def test_bind_stop_checker_aborts_waiting_connect():
     client.bind_stop_checker(lambda: True)
     assert client.connect("HomeNet", "Wi-Fi", timeout=5.0) is False
     assert slept == [] and len(online_calls) == 1
+
+
+def test_security_ranking_and_weaker_security():
+    assert security_rank("") == -1
+    assert security_rank("Open") < security_rank("WPA-Personal") < security_rank("WPA2-Personal")
+    assert security_rank("WPA2-Personal") < security_rank("WPA2/WPA3-Personal")
+    assert security_rank("WPA2/WPA3-Personal") <= security_rank("WPA3-Personal")
+    assert security_rank("WPA2-Enterprise") < security_rank("WPA3-Enterprise")
+    assert security_rank("WPA3-Enterprise") < security_rank("WPA3-Enterprise 192-bit")
+    assert security_rank("Open") < security_rank("OWE")
+    assert not weaker_security("WPA3-Personal", "WPA3-Personal")
+    assert not weaker_security("WPA2-Personal", "WPA3-Personal")
+    assert not weaker_security("WPA3-Personal", "WPA2/WPA3-Personal")
+    assert weaker_security("WPA3-Personal", "WPA2-Personal")
+    assert weaker_security("WPA2-Personal", "Open")
+    assert weaker_security("WPA2-Personal", "WPA2-Enterprise")
+    assert not weaker_security("", "Open") and not weaker_security("WPA2-Personal", "")
+
+
+@pytest.mark.parametrize("profile_auth, bss_auth, problem", [
+    (("WPA2-Personal",), "WPA2-Personal", False),
+    (("WPA2-Personal",), "WPA2/WPA3-Personal", False),
+    (("WPA3-Personal",), "WPA2-Personal", True),
+    (("WPA3-Personal",), "WPA2/WPA3-Personal", False),
+    (("WPA2-Personal",), "Open", True),
+    (("WPA2-Personal",), "", False),
+    (("WPA2-Personal", "WPA3-Personal"), "WPA2-Personal", False),
+    (("WPA2-Personal",), "WPA2-Enterprise", True),
+])
+def test_bss_security_problem(profile_auth, bss_auth, problem):
+    profile = Profile("Home", "Home", profile_auth)
+    assert bss_security_problem(profile, Bss("aa", 80, auth=bss_auth)) is problem
+    assert bss_security_problem(Profile("Open", "Open"), Bss("aa", 80, auth="Open")) is False

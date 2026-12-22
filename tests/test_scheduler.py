@@ -1922,3 +1922,61 @@ def test_profiles_command_replies_through_scheduler_queue():
     broken._cmd_profiles(refresh=True,
                          reply=lambda profiles=None, error=None: failed.update(error=error))
     assert isinstance(failed["error"], WlanError)
+
+
+def test_switch_targets_safe_ap_when_same_ssid_has_weaker_ap():
+    w = ApWorld({
+        "Home": [Bss("h1", 80, auth="WPA2-Personal")],
+        "Office": [Bss("rogue", 99, auth="Open"), Bss("safe", 70, auth="WPA2-Personal")],
+    }, quality={"Home": BAD, "Office": GOOD}, on="Home", on_bssid="h1", idle=True)
+    s, statuses = make(w, cooldown_s=0)
+    for _ in range(5):
+        w.t += 45
+        s.tick()
+        if w.on == "Office":
+            break
+    assert w.on == "Office" and w.on_bssid == "safe"
+    assert ("Office", "safe") in w.bssid_calls
+    assert ("Office", "rogue") not in w.bssid_calls
+
+
+def test_scheduler_rejects_network_when_all_aps_have_weaker_security():
+    w = ApWorld({
+        "Home": [Bss("h1", 80, auth="WPA2-Personal")],
+        "Office": [Bss("rogue", 99, auth="Open"), Bss("weak", 70, auth="WPA-Personal")],
+    }, quality={"Home": BAD, "Office": GOOD}, on="Home", on_bssid="h1", idle=True)
+    s, statuses = make(w, cooldown_s=0)
+    for _ in range(6):
+        w.t += 45
+        s.tick()
+    assert w.on == "Home" and w.bssid_calls == [] and "Office" not in w.calls
+    rows = {row["profile"]: row for row in s.snapshot()["decision"]["candidates"]}
+    assert "differs" in rows["Office"]["status"]
+
+
+def test_confirm_targets_safe_ap_when_same_ssid_has_weaker_ap():
+    w = ApWorld({
+        "Home": [Bss("h1", 80, auth="WPA2-Personal")],
+        "Office": [Bss("rogue", 99, auth="Open"), Bss("safe", 70, auth="WPA2-Personal")],
+    }, quality={"Home": BAD, "Office": GOOD}, on="Home", on_bssid="h1", idle=True)
+    s, statuses = make(w, mode="confirm", bad_checks_in_row=3, cooldown_s=0)
+    s.history.add("Office", "safe", ProbeResult(w.t - 10, True, *GOOD, False))
+    for _ in range(3):
+        w.t += 45
+        s.tick()
+    assert w.on == "Home" and w.bssid_calls == []
+    assert s.snapshot()["recommendation"]["profile"] == "Office"
+    s._cmd_confirm()
+    assert w.on == "Office" and w.on_bssid == "safe"
+    assert w.bssid_calls == [("Office", "safe")]
+
+
+def test_scheduler_warns_about_weaker_same_ssid_ap():
+    w = ApWorld({
+        "Home": [Bss("h1", 80, auth="WPA2-Personal"), Bss("evil", 95, auth="Open")],
+    }, quality={"Home": GOOD}, on="Home", on_bssid="h1", idle=True)
+    s, statuses = make(w)
+    warnings = []
+    s._on_warning = warnings.append
+    s.tick()
+    assert any("evil" in msg and "fake copy" in msg for msg in warnings)
