@@ -30,7 +30,8 @@ Prebuilt, unsigned Windows executables are attached to
    Get-FileHash .\WifiPicker.exe -Algorithm SHA256
    ```
 3. Run `WifiPicker.exe`. The first launch shows a short welcome dialog with an option to start
-   WifiPicker when you sign in to Windows. Closing the dialog marks setup as done.
+   WifiPicker when you sign in to Windows. Automatic checking starts only after you choose
+   **Start** or close the dialog; closing it still marks setup as done.
 4. Look for the WifiPicker icon in the notification area. Click it to open the dashboard, or launch
    `WifiPicker.exe` again; that opens the existing dashboard instead of starting a second copy.
 

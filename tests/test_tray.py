@@ -5,7 +5,7 @@ from typing import ClassVar
 
 import pytest
 from PyQt6 import sip
-from PyQt6.QtCore import QObject, pyqtSignal
+from PyQt6.QtCore import QObject, Qt, pyqtSignal
 from PyQt6.QtWidgets import QDialog
 
 from wifipicker import tray as tray_module
@@ -17,6 +17,7 @@ from wifipicker.tray import (
     PBT_APMRESUMESUSPEND,
     WM_POWERBROADCAST,
     Bridge,
+    NetworksDialog,
     ResumeWatcher,
     StatusWindow,
     TrayApp,
@@ -531,6 +532,21 @@ def test_ap_summary_includes_labelled_measured_and_advertised_fields():
         "max theoretical 5764.8 Mbps", "Acme X1", "features 802.11k/802.11r",
         "advertised channel utilization 35%", "stations 4", "congestion 3 visible BSSIDs",
     ]
+
+
+def test_networks_dialog_applies_allow_and_deny_lists_with_deny_winning(qapp):
+    profiles = [
+        SimpleNamespace(name="Home", auth=["WPA2-Personal"], secure=True),
+        SimpleNamespace(name="OpenCafe", auth=["Open"], secure=False),
+    ]
+    cfg = Config(allow_list=["Home"], deny_list=["OpenCafe"])
+    dialog = NetworksDialog(profiles, cfg)
+    assert dialog.table.item(0, 2).checkState() == Qt.CheckState.Checked
+    assert dialog.table.item(1, 3).checkState() == Qt.CheckState.Checked
+    dialog.table.item(0, 3).setCheckState(Qt.CheckState.Checked)
+    dialog.apply(cfg)
+    assert cfg.allow_list == []
+    assert cfg.deny_list == ["Home", "OpenCafe"]
 
 
 def test_tray_open_networks_requests_profiles_through_scheduler_queue(

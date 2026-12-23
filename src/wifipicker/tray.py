@@ -124,10 +124,16 @@ class NetworksDialog(QDialog):
     def __init__(self, profiles, cfg: Config, parent=None):
         super().__init__(parent)
         self.setWindowTitle("WifiPicker networks")
-        self.resize(520, 360)
+        self.resize(560, 360)
         self.table = QTableWidget(len(profiles), 4)
         self.table.setHorizontalHeaderLabels(["Saved network", "Security", "Allow", "Deny"])
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.table.setAlternatingRowColors(True)
+        self.table.setWordWrap(False)
+        self.table.setAccessibleName("Saved networks allow and deny list")
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column in (1, 2, 3):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         self.table.verticalHeader().setVisible(False)
         for row, prof in enumerate(profiles):
             self.table.setItem(row, 0, QTableWidgetItem(prof.name))
@@ -544,9 +550,12 @@ class TrayApp(QObject):
     def open_settings(self) -> None:
         dialog = SettingsDialog(self.cfg, getattr(self.scheduler.wlan, "backend", "netsh"))
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            dialog.apply(self.cfg)
+            warning = dialog.apply(self.cfg)
             self.persist_config()
             self.scheduler.check_now()
+            if warning:
+                self.tray.showMessage("WifiPicker", warning,
+                                      QSystemTrayIcon.MessageIcon.Warning, 10000)
 
     @pyqtSlot(str)
     def on_warning(self, message: str) -> None:

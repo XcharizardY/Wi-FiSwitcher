@@ -382,6 +382,7 @@ def test_dashboard_controls_emit_signals_for_mode_pin_pause_connect_and_settings
 
         window.networks_button.click()
         assert events["networks"] == [1]
+        assert window.settings_scroll.widget() is window.settings_panel
         window.settings_panel._inputs["probe_interval_s"].setValue(50)
         window.save_settings_button.click()
         assert cfg.probe_interval_s == 50

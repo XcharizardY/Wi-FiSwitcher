@@ -103,18 +103,32 @@ def main() -> int:
     notifier = WlanNotifier(scheduler.check_now)
     resume = ResumeWatcher(scheduler.check_now)
     app.installNativeEventFilter(resume)
-    scheduler.start()
-    log.info("WifiPicker started (Wi-Fi backend: %s)", wlan.backend)
+
+    started = False
+
+    def start_scheduler() -> None:
+        nonlocal started
+        if started:
+            return
+        started = True
+        scheduler.start()
+        log.info("WifiPicker started (Wi-Fi backend: %s)", wlan.backend)
 
     welcome = None
     if first_run_pending(base):
         def show_welcome() -> None:
             nonlocal welcome
             welcome = WelcomeDialog(cfg, cfg_path, base)
-            if welcome.exec() == QDialog.DialogCode.Accepted:
-                welcome.apply()
+            try:
+                if welcome.exec() == QDialog.DialogCode.Accepted:
+                    welcome.apply()
+            finally:
+                # Do not probe or switch networks before the user has seen the welcome dialog.
+                start_scheduler()
 
         QTimer.singleShot(300, show_welcome)
+    else:
+        start_scheduler()
 
     code = app.exec()
     cleanup_resources(scheduler=scheduler, wlan=wlan, history=history, server=server,

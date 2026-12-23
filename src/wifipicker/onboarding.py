@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QLabel, QVBoxLayout
 
 from . import autostart
@@ -14,22 +15,25 @@ MARKER_NAME = "setup_done"
 
 WELCOME_TEXT = (
     "WifiPicker sits in the notification area and keeps you on the best Wi-Fi network "
-    "you have saved in Windows.\n\n"
-    "• It only uses networks already saved in Windows and never reads passwords.\n"
-    "• It switches immediately if the connection is truly down (like a captive portal), "
-    "but waits until you are idle before reacting to a slow network, and leaves Wi-Fi "
-    "alone during calls and VPNs.\n"
-    "• It respects a network you picked yourself for a while, and while you are idle "
-    "briefly tests other saved networks, moving only to a clearly better one.\n"
-    "• On mesh or multi-access-point networks, while idle it can reconnect to a much "
-    "stronger access point of the same Wi-Fi network (using the native Windows Wi-Fi "
-    "backend; no notification or undo).\n"
-    "• It skips speed tests and idle testing on metered connections or low battery, "
-    "while still fixing a dead connection.\n"
-    "• The tray's Status… window has tabs for networks, access points, history, "
-    "diagnostics, and settings, plus Automatic, Confirm, and Manual modes, network "
-    "pinning, and temporary pauses.\n"
-    "• After a switch, click the notification or use the tray menu to undo it."
+    "you already saved in Windows.<br><br>"
+    "• <b>Private:</b> It only uses networks already saved in Windows and never reads "
+    "passwords.<br>"
+    "• <b>Careful switching:</b> It switches immediately if the connection is truly down "
+    "(like a captive portal), but waits until you are idle before reacting to a slow "
+    "network, and leaves Wi-Fi alone during calls and VPNs.<br>"
+    "• <b>Respects your choice:</b> It pauses automatic changes for a while after you pick "
+    "a network yourself, and while you are idle briefly tests other saved networks, moving "
+    "only to a clearly better one.<br>"
+    "• <b>Mesh steering:</b> On mesh or multi-access-point networks, while idle it can "
+    "reconnect to a much stronger access point of the same Wi-Fi network (using the native "
+    "Windows Wi-Fi backend; no notification or undo).<br>"
+    "• <b>Metered and battery:</b> It skips speed tests and idle testing on metered "
+    "connections or low battery, while still fixing a dead connection.<br>"
+    "• <b>Stay in control:</b> The tray's Status… window has tabs for networks, access "
+    "points, history, diagnostics, and settings, plus Automatic, Confirm, and Manual modes, "
+    "network pinning, and temporary pauses.<br>"
+    "• <b>Easy undo:</b> After a switch, click the notification or use the tray menu to "
+    "undo it."
 )
 
 
@@ -51,9 +55,12 @@ class WelcomeDialog(QDialog):
         super().__init__(parent)
         self.cfg, self.cfg_path, self.base = cfg, Path(cfg_path), Path(base)
         self.setWindowTitle("Welcome to WifiPicker")
-        self.setMinimumWidth(480)
+        self.setMinimumWidth(520)
 
+        heading = QLabel("Welcome to WifiPicker")
+        heading.setStyleSheet("font-size: 18px; font-weight: 600;")
         text = QLabel(WELCOME_TEXT)
+        text.setTextFormat(Qt.TextFormat.RichText)
         text.setWordWrap(True)
 
         self.autostart = QCheckBox("Start WifiPicker when I sign in to Windows")
@@ -71,6 +78,7 @@ class WelcomeDialog(QDialog):
         self.rejected.connect(lambda: mark_setup_done(self.base))
 
         layout = QVBoxLayout(self)
+        layout.addWidget(heading)
         layout.addWidget(text)
         layout.addWidget(self.autostart)
         layout.addWidget(buttons)

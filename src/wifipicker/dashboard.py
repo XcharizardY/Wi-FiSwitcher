@@ -32,7 +32,7 @@ from PyQt6.QtWidgets import (
 
 from .config import MODES, Config
 from .diagnostics import build_diagnostics, format_diagnostics
-from .settings_dialog import SettingsPanel
+from .settings_dialog import SettingsPanel, make_settings_scroll
 
 _STATE_HEADINGS = {"paused": "Paused", "error": "Wi-Fi error"}
 _STATE_LABELS = {
@@ -835,8 +835,9 @@ class DashboardWindow(QDialog):
     def _build_settings(self, cfg: Config, backend: str) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        self.settings_panel = SettingsPanel(cfg, backend, tab)
-        layout.addWidget(self.settings_panel)
+        self.settings_panel = SettingsPanel(cfg, backend)
+        self.settings_scroll = make_settings_scroll(self.settings_panel, tab)
+        layout.addWidget(self.settings_scroll, 1)
         row = QHBoxLayout()
         self.save_settings_button = QPushButton("Save settings")
         self.save_settings_button.setAccessibleName("Save settings")
@@ -872,8 +873,8 @@ class DashboardWindow(QDialog):
         self.confirmRequested.emit(self._recommendation_profile)
 
     def _save_settings(self) -> None:
-        self.settings_panel.apply(self.cfg)
-        self.settings_status.setText("Settings applied.")
+        warning = self.settings_panel.apply(self.cfg)
+        self.settings_status.setText(warning or "Settings applied.")
         self.settingsSaved.emit()
 
     def _network_search_changed(self, _text: str) -> None:

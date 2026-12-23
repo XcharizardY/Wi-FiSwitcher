@@ -1,14 +1,19 @@
 """PyQt6 Settings window built from settings.SECTIONS."""
 from __future__ import annotations
 
+import logging
+
+from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QLabel,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -17,6 +22,17 @@ from PyQt6.QtWidgets import (
 from . import autostart
 from .config import CONFIG_LIMITS, Config
 from .settings import SECTIONS, apply_values, display_value
+
+log = logging.getLogger("wifipicker.settings")
+
+
+def make_settings_scroll(panel: SettingsPanel, parent: QWidget | None = None) -> QScrollArea:
+    """Put the tall settings panel in a resize-friendly scroll area."""
+    scroll = QScrollArea(parent)
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.setWidget(panel)
+    return scroll
 
 
 class SettingsPanel(QWidget):
@@ -96,14 +112,19 @@ class SettingsPanel(QWidget):
         self.steer_same_ssid.setChecked(defaults.steer_same_ssid)
         self.undo_window.setValue(defaults.undo_window_s)
 
-    def apply(self, cfg: Config) -> None:
+    def apply(self, cfg: Config) -> str | None:
         apply_values(cfg, {name: spin.value() for name, spin in self._inputs.items()})
         cfg.notify_switches = self.notify.isChecked()
         cfg.avoid_metered_data = self.avoid_metered.isChecked()
         cfg.steer_same_ssid = self.steer_same_ssid.isChecked()
         cfg.undo_window_s = self.undo_window.value()
         if self.autostart.isEnabled():
-            autostart.set_enabled(self.autostart.isChecked())
+            try:
+                autostart.set_enabled(self.autostart.isChecked())
+            except OSError:
+                log.warning("could not update autostart setting", exc_info=True)
+                return "Settings applied, but Windows sign-in startup could not be updated."
+        return None
 
 
 class SettingsDialog(QDialog):
@@ -111,7 +132,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("WifiPicker settings")
         self.setMinimumWidth(460)
-        self.panel = SettingsPanel(cfg, backend, self)
+        self.panel = SettingsPanel(cfg, backend)
         self._inputs = self.panel._inputs
         self.avoid_metered = self.panel.avoid_metered
         self.steer_same_ssid = self.panel.steer_same_ssid
@@ -119,7 +140,8 @@ class SettingsDialog(QDialog):
         self.undo_window = self.panel.undo_window
         self.autostart = self.panel.autostart
         layout = QVBoxLayout(self)
-        layout.addWidget(self.panel)
+        self.scroll = make_settings_scroll(self.panel, self)
+        layout.addWidget(self.scroll, 1)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save
                                    | QDialogButtonBox.StandardButton.Cancel
                                    | QDialogButtonBox.StandardButton.RestoreDefaults)
@@ -128,9 +150,21 @@ class SettingsDialog(QDialog):
         buttons.button(QDialogButtonBox.StandardButton.RestoreDefaults).clicked.connect(
             self.restore_defaults)
         layout.addWidget(buttons)
+        self._fit_to_screen()
+
+    def _fit_to_screen(self) -> None:
+        hint = self.panel.sizeHint()
+        width = max(520, hint.width() + 40)
+        height = max(420, hint.height() + 90)
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            width = min(width, max(320, available.width() - 60))
+            height = min(height, max(260, available.height() - 80))
+        self.resize(width, height)
 
     def restore_defaults(self) -> None:
         self.panel.restore_defaults()
 
-    def apply(self, cfg: Config) -> None:
-        self.panel.apply(cfg)
+    def apply(self, cfg: Config) -> str | None:
+        return self.panel.apply(cfg)

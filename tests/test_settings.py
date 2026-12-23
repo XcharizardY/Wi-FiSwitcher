@@ -63,6 +63,7 @@ def test_settings_dialog_round_trips_access_point_settings(qapp):
 
     cfg = Config()
     dialog = SettingsDialog(cfg, "wlanapi")
+    assert dialog.scroll.widget() is dialog.panel
     assert dialog.steer_same_ssid.isChecked()
     assert dialog._inputs["steer_signal_gap"].value() == 20
     assert dialog._inputs["steer_checks_in_row"].value() == 2
@@ -150,6 +151,26 @@ def test_settings_panel_applies_and_restores_all_fields_with_accessibility(qapp,
     panel.apply(cfg)
     assert cfg.probe_interval_s == defaults.probe_interval_s
     assert cfg.notify_switches == defaults.notify_switches
+
+
+def test_settings_panel_reports_autostart_write_failure_and_keeps_other_settings(
+        qapp, monkeypatch):
+    from wifipicker import autostart as autostart_module
+    from wifipicker.settings_dialog import SettingsDialog
+
+    monkeypatch.setattr(autostart_module, "supported", lambda: True)
+    monkeypatch.setattr(autostart_module, "is_enabled", lambda: False)
+
+    def fail(enabled):
+        raise OSError("registry denied")
+
+    monkeypatch.setattr(autostart_module, "set_enabled", fail)
+    cfg = Config()
+    dialog = SettingsDialog(cfg, "wlanapi")
+    dialog._inputs["probe_interval_s"].setValue(55)
+    warning = dialog.apply(cfg)
+    assert cfg.probe_interval_s == 55
+    assert warning == "Settings applied, but Windows sign-in startup could not be updated."
 
 
 def test_settings_panel_disables_autostart_when_unsupported_and_notes_fallback(

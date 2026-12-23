@@ -53,7 +53,9 @@ window only hides it; the tray app keeps running.
 - **Switching history**: network switches, confirmations, manual choices, undo events, and
   same-SSID access-point steers.
 - **Diagnostics**: local troubleshooting report, redacted by default (see below).
-- **Settings**: same controls as the Settings dialog, plus the allow/deny network list.
+- **Settings**: same controls as the Settings dialog, plus the allow/deny network list. Both the
+  dashboard Settings tab and the standalone dialog scroll when the form is taller than the window,
+  and the dialog caps its initial size to the available screen.
 
 AP metadata shown on these tabs:
 
@@ -252,6 +254,9 @@ Defaults are shown; most values are adjustable in **Settings** or `config.json`.
   sweep remembers the network to restore on quit. Scheduler cleanup restores that origin network
   before the backend closes (with an 8 s connect timeout). If the scheduler does not stop within
   15 s, the backend and history are left to process exit.
+- On first launch the Welcome dialog appears before the scheduler starts, so no probes or
+  switches run until the dialog is dismissed with **Start** or closed. Closing it still writes the
+  setup marker and leaves the tray app running.
 - Second launches signal the running instance over a local channel to show the dashboard.
 - The Windows connection-cost query runs hidden (`CREATE_NO_WINDOW`) with a timeout; missing
   PowerShell, errors, or unparsable output are logged at debug level and treated as unmetered.

@@ -22,18 +22,19 @@ layout validation.
 
 ## Verification status
 
-Last updated: 2026-12-22.
+Last updated: 2026-12-23.
 
 | Area | Status | Evidence / remaining work |
 | --- | --- | --- |
-| Automated tests | Passed locally | `python -m pytest -q`: 389 passed. |
+| Automated tests | Passed locally | `python -m pytest -q`: 393 passed. |
 | Static checks and dependency audit | Passed locally | `ruff` all checks passed; `mypy` strict on the 11 core modules (no issues); `pip_audit` reported no known vulnerabilities; `compileall` clean. |
 | Hashed lockfile install | Passed locally | Fresh Python 3.14 venv installed `--require-hashes -r requirements-dev.lock`, then passed tests, lint, mypy, and audit. Hosted CI on Python 3.12 and 3.14 has not run from this workstation. |
-| Executable build | Passed locally | `powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1`: 389 tests passed; built `dist\WifiPicker.exe` and `dist\wifipicker-cli.exe`. |
+| Executable build | Passed locally | `powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1`: 393 tests passed; built `dist\WifiPicker.exe` and `dist\wifipicker-cli.exe`. |
 | CLI read-only smoke and probe on real Windows | Passed locally | Built `wifipicker-cli.exe --help`, `list`, `aps`, `snapshot`, and `probe --speed` succeeded with the native `wlanapi` backend (temp `LOCALAPPDATA`). The probe completed in 4.8 s with `ok=true`. |
 | Release workflow local dry-run | Passed locally | Version `v0.1.0` matched `pyproject.toml` and `wifipicker.__version__`; SHA-256 checksum generation and CLI `--help` smoke matched the workflow steps. Hosted release remains pending. |
 | Isolated GUI smoke | Passed on final build | Temp `LOCALAPPDATA` with manual/paused config; `dist\WifiPicker.exe` started on `wlanapi`, a second launch opened the `WifiPicker dashboard` window, and the smoke processes were stopped. No real `%LOCALAPPDATA%\WifiPicker` data was present or touched. |
-| First-run welcome flow | Passed locally | Fresh temp `LOCALAPPDATA` with the built exe: the Welcome dialog appeared with the sign-in checkbox enabled and checked. **Start** wrote `config.json` and `setup_done`; closing via X wrote only `setup_done`, kept the tray running, and the next launch opened the dashboard without showing the welcome again. No real `%LOCALAPPDATA%\WifiPicker` data was created. |
+| First-run welcome flow | Passed locally | Fresh temp `LOCALAPPDATA` with the built exe: the Welcome dialog appeared with the sign-in checkbox enabled and checked. **Start** wrote `config.json` and `setup_done`; closing via X wrote only `setup_done`, kept the tray running, and the next launch opened the dashboard without showing the welcome again. No real `%LOCALAPPDATA%\WifiPicker` data was created. On the polished build, the log showed `scheduler started` only after the Welcome dialog was closed with X, and the second launch still opened the dashboard. |
+| Settings layout | Passed locally | The dashboard Settings tab keeps its Save/Restore/networks buttons visible with a scrollable panel; the standalone dialog fits the available screen (`520x784` on the `1536x864` available screen; panel height `1092`) and scrolls. Unit tests cover the scrollable panels and autostart-error handling. |
 | Autostart registry integration | Passed locally | **Start** with the checkbox checked created `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\WifiPicker` with the quoted path to `dist\WifiPicker.exe`; on a profile with that value pre-set, the checkbox was checked and unchecking it before **Start** removed the value. The test value was deleted afterward. |
 | Live switching, rollback, undo, emergency | Not run | Needs explicit approval and a second saved network that is currently visible; only the current access point was visible during recon. |
 | Live `switch-gap` measurements | Not measured | Use the template below; requires a second visible saved test network. No real switching has been performed yet. |
@@ -70,8 +71,9 @@ Last updated: 2026-12-22.
       `.\dist\wifipicker-cli.exe --help` works, and the embedded exe icon matches the WifiPicker
       logo.
 - [ ] First launch from the built exe shows the Welcome dialog with the sign-in checkbox checked
-      and enabled; closing it still marks setup done and it does not appear again. Launching a
-      second copy opens the dashboard.
+      and enabled. Automatic checking starts only after the Welcome dialog is dismissed (no switch
+      happens while it is open); closing it still marks setup done and it does not appear again.
+      Launching a second copy opens the dashboard.
 - [ ] The dashboard has Overview, Available networks, Individual access points, Network performance
       history, Switching history, Diagnostics, and Settings tabs. Closing it leaves the tray icon
       running; **Status…** reopens the same window.
@@ -143,7 +145,8 @@ Last updated: 2026-12-22.
       order and connection modes match `wifipicker-cli snapshot`; the origin network is restored.
 - [ ] **Settings → Access points** shows the steering checkbox, signal gap (5–80%), checks in a row
       (1–10), and cooldown (1–1440 min); defaults are on, 20%, 2 checks, and 10 min, and **Restore
-      defaults** restores them.
+      defaults** restores them. On a short or scaled display, the Settings tab and Settings dialog
+      scroll instead of clipping, and the dialog's Save/Cancel/Restore buttons stay visible.
 - [ ] **Diagnostics** is redacted by default (no SSIDs, profile names, BSSIDs/MACs, or user paths),
       includes identifiers only after the opt-in checkbox, and never contains passwords, keys, or
       profile XML. **Copy report** and **Save report…** work locally.
