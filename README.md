@@ -146,7 +146,9 @@ close calls and downloads first and make sure you can rejoin both networks.
 
 - WifiPicker never requests plaintext Wi-Fi keys, runs `netsh ... key=clear`, or writes passwords,
   profile XML, or key material to history, logs, or diagnostics. It only uses profiles already
-  saved in Windows, and it never modifies, reorders, or deletes those saved profiles.
+  saved in Windows. WifiPicker never edits, reorders, or deletes saved profiles itself, but
+  Windows may reorder them or change auto-connect settings during a switch (see
+  [Known limitations](#known-limitations)).
 - Local data lives in `%LOCALAPPDATA%\WifiPicker`: `config.json`, `history.sqlite3`,
   `wifipicker.log`, and the `setup_done` marker. Probe and switch history is kept locally for 30
   days by default; there is no telemetry or upload.
@@ -159,6 +161,14 @@ close calls and downloads first and make sure you can rejoin both networks.
   proxy/PAC configuration.
 
 See [docs/DESIGN.md](docs/DESIGN.md) for the full endpoint list and privacy details.
+
+## Known limitations
+
+- Windows may change saved profile order or auto-connect settings when WifiPicker switches
+  networks. Run `wifipicker-cli switch-gap "Other SSID"` on your PC to check.
+- Per-access-point security checks require the native Windows WLAN API. With the `netsh` fallback,
+  only per-network security is available.
+- The executables are not code-signed, so Windows SmartScreen may show a warning.
 
 ## Build from source
 
